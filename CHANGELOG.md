@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.12.1] - 2026-12-01
 
 ### Behavior change
 
@@ -15,6 +15,17 @@ later requests without `Mcp-Protocol-Version` keep working.
 
 An `initialize` naming `2026-07-28`, a modern metadata envelope, and an
 unsupported `Mcp-Protocol-Version` header are still rejected.
+
+Thanks to [@oliver-kriska](https://github.com/oliver-kriska) for the
+contribution in [#7](https://github.com/XukuLLC/attesto_mcp_server/pull/7).
+
+### Fixed
+
+- JSV 0.28.2 retains each schema pattern beside a compiled regular expression
+  whose source includes engine-only ASCII-class prefixes. Pattern budgeting
+  now measures the original schema expression, preserving the 256-byte limit
+  without rejecting a valid expression at the boundary. The bare compiled
+  representation from JSV 0.28.0 and 0.28.1 remains supported.
 
 ## [3.12.0] - 2026-11-19
 
