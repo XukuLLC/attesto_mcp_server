@@ -680,6 +680,14 @@ defmodule AttestoMCP.Server.Schema do
   # A local pointer can activate a schema stored in an otherwise unknown
   # annotation. Check the actual validators as well as recognized schema nodes,
   # without treating unused annotation or const/default data as regex sources.
+  # JSV 0.28.2 keeps the source expression beside the compiled Regex because
+  # compilation may add engine-only option prefixes. Budget that original
+  # expression; older JSV releases expose only the Regex and use the clause
+  # below.
+  defp compiled_pattern_budget({source, %Regex{}}) when is_binary(source) do
+    if byte_size(source) <= 256, do: :ok, else: {:error, :invalid_pattern}
+  end
+
   defp compiled_pattern_budget(%Regex{source: source}) do
     if byte_size(source) <= 256, do: :ok, else: {:error, :invalid_pattern}
   end
