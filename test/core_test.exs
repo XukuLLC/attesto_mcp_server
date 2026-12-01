@@ -143,10 +143,9 @@ defmodule AttestoMCP.Server.CoreTest do
 
     newer_request = put_in(request, [:params, "protocolVersion"], "2025-11-25")
 
-    assert {12, %{"error" => %{"code" => -32022, "data" => newer_data}}} =
+    # A revision the mount does not enable negotiates down to one it does.
+    assert {12, %{"result" => %{"protocolVersion" => "2025-06-18"}}} =
              Server.dispatch(legacy_only, newer_request, %{principal: "p"}, version: "2025-11-25")
-
-    assert newer_data["supported"] == ["2025-06-18"]
   end
 
   test "unknown modern methods preserve ID and use method-not-found", %{server: server} do

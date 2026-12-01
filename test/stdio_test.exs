@@ -325,7 +325,7 @@ defmodule AttestoMCP.Server.StdioTest do
     assert Enum.find(messages, &(&1["id"] == 3))["result"] == %{}
   end
 
-  test "stdio rejects an unsupported legacy revision" do
+  test "stdio negotiates an older unsupported legacy revision" do
     {:ok, server} = Server.start_link([])
 
     input =
@@ -343,9 +343,7 @@ defmodule AttestoMCP.Server.StdioTest do
     output = capture_io(input, fn -> Stdio.run(server, principal: "stdio-retired") end)
     [message] = output |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
     assert message["id"] == 90
-    assert message["error"]["code"] == -32022
-
-    assert message["error"]["data"]["supported"] == ["2025-11-25", "2025-06-18"]
+    assert message["result"]["protocolVersion"] == "2025-11-25"
   end
 
   test "stdio reports an unsupported version for a legacy-shaped modern offer" do

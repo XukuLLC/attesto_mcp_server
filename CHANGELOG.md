@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### Behavior change
+
+A session-bound `initialize` that requests a protocol revision the server does
+not enable is answered with the newest enabled session-bound revision, instead
+of HTTP 400 with JSON-RPC `-32022 Unsupported protocol version`. The
+[MCP lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#version-negotiation)
+requires a supported counteroffer and recommends the latest. Microsoft Copilot
+Studio, which requests `2024-11-05` over Streamable HTTP, could not connect
+before. The session is bound to the negotiated revision over HTTP and stdio, so
+later requests without `Mcp-Protocol-Version` keep working.
+
+An `initialize` naming `2026-07-28`, a modern metadata envelope, and an
+unsupported `Mcp-Protocol-Version` header are still rejected.
+
 ## [3.12.0] - 2026-11-19
 
 Requires `attesto_mcp >= 2.12.1 and < 3.0.0` (was `>= 2.12.0 and < 3.0.0`).
