@@ -2214,7 +2214,9 @@ Hosts may provide `initialize_callback: fn context, params -> :ok end` to
 reject session-bound initialization before negotiated state is committed. Callback
 exceptions and arbitrary rejection terms are converted to a generic correlated
 JSON-RPC internal error; no callback reason is sent to clients, and the Plug
-endpoint remains available for later requests.
+endpoint remains available for later requests. The callback runs after version
+negotiation, and `params["protocolVersion"]` is the revision the client
+requested, which can differ from the negotiated one.
 
 ### Task profiles
 
@@ -2341,6 +2343,17 @@ revision selected by `initialize`. Clients must send that revision in the
 `Mcp-Protocol-Version` header on later POST, GET, and DELETE requests. For
 backward compatibility, the server uses its authenticated session binding when
 the header is absent; an invalid or changed value fails closed.
+
+A session-bound `initialize` that requests a revision the server does not
+enable is answered with the newest enabled session-bound revision, as the MCP
+lifecycle requires and recommends; the client then decides whether to continue.
+A `2024-11-05` or `2025-03-26` client gets `2025-11-25`, or `2025-06-18` when
+`protocol_versions` enables only that revision. The session is bound to the
+negotiated revision, and client capabilities are validated against it.
+Negotiation never selects `2026-07-28`: an `initialize` naming it, a modern
+metadata envelope, and an unsupported `Mcp-Protocol-Version` header are still
+rejected. When `protocol_versions` enables no session-bound revision,
+`initialize` is rejected as before.
 
 Modern discovery reports every revision the server supports. A client choosing
 `2026-07-28` continues with per-request metadata. A client choosing either

@@ -4731,9 +4731,10 @@ defmodule AttestoMCP.Server do
     max_bytes = max_client_capabilities_bytes(context, opts)
 
     version = params["protocolVersion"]
+    negotiated = negotiate_legacy_version(version, opts) || version
 
     if is_binary(version) and is_map(capabilities) and
-         valid_legacy_capabilities?(capabilities, version, max_bytes) and
+         valid_legacy_capabilities?(capabilities, negotiated, max_bytes) and
          valid_client_info?(client_info),
        do: :ok,
        else: {:error, Error.invalid_params(%{"reason" => "invalid_initialize_params"})}
@@ -4959,9 +4960,9 @@ defmodule AttestoMCP.Server do
   end
 
   defp dispatch_method(era, "initialize", params, context, runtime, opts) when era == @legacy do
-    requested = List.wrap(params["protocolVersion"] || @legacy)
-    supported = Enum.filter(@legacy_versions, &(&1 in runtime.opts[:protocol_versions]))
-    selected = Enum.find(supported, &(&1 in requested))
+    requested = params["protocolVersion"] || @legacy
+    supported = enabled_legacy_versions(runtime.opts)
+    selected = negotiate_legacy_version(requested, runtime.opts)
 
     if is_binary(selected) and lifecycle_initialize_allowed?(runtime.opts, context, params) do
       # Build and size-check the complete reply before negotiating. A failed
@@ -4986,7 +4987,7 @@ defmodule AttestoMCP.Server do
         else:
           {:error,
            Error.unsupported_version(
-             List.first(requested),
+             requested,
              if(supported == [], do: runtime.opts[:protocol_versions], else: supported)
            )}
     end
@@ -4997,6 +4998,25 @@ defmodule AttestoMCP.Server do
 
   defp dispatch_method(@legacy, method, params, context, runtime, opts),
     do: dispatch_revision(@legacy, method, params, context, runtime, opts)
+
+  defp enabled_legacy_versions(opts),
+    do: Enum.filter(@legacy_versions, &(&1 in opts[:protocol_versions]))
+
+  # The MCP lifecycle answers an initialize that requests a revision the server
+  # does not enable with one it does, and recommends the latest; the client then
+  # decides whether to continue. The modern revision belongs to the per-request
+  # metadata flow, so naming it in a session-bound initialize is still rejected.
+  defp negotiate_legacy_version(requested, opts) when is_binary(requested) do
+    supported = enabled_legacy_versions(opts)
+
+    cond do
+      requested in supported -> requested
+      supported == [] or requested == @modern -> nil
+      true -> Enum.max(supported)
+    end
+  end
+
+  defp negotiate_legacy_version(_requested, _opts), do: nil
 
   defp initialize_negotiated(result, selected, params, context, runtime) do
     negotiated =
