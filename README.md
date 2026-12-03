@@ -32,6 +32,15 @@ short-lived token; it does not set up an OAuth login or consent service.
 Download the `.livemd` file, open it in Livebook, and run its cells in order
 using a dedicated Elixir 1.18+ runtime.
 
+## Post-quantum deployment
+
+The server reuses the authentication and signing boundary from `attesto_mcp`
+and `attesto`; it does not introduce a second cryptosystem. Run hosts on a
+patched OTP 29 runtime and prefer RFC 10024 hybrid TLS for HTTP transports.
+RFC 9964 ML-DSA is enabled only through explicit core policy and is not added
+to FAPI 2.0 defaults. See the core
+[post-quantum deployment guide](https://github.com/XukuLLC/attesto/blob/main/guides/post_quantum.md).
+
 ## Upgrading to 3.0
 
 3.0 changes the argument order of `{module, function, extra_args}` host
