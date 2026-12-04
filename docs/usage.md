@@ -2283,6 +2283,23 @@ covers credential verification, assign canonicalization, and the principal
 binding; mount policy and route-scope decisions keep their own events. Tokens,
 claims, principals, and error descriptions are never attached.
 
+`auth/refusal` keeps its existing `category` (`:invalid_credentials`,
+`:insufficient_scope`, or `:mount_policy`) and `transport: :http` fields, and
+adds privacy-safe diagnostics without changing HTTP status codes or RFC 6750
+responses. When a refusal maps to the bounded diagnostic set, `reason` is one
+of `:missing`, `:malformed`, `:expired`, `:audience_mismatch`,
+`:issuer_mismatch`, `:revoked`, `:signature_invalid`, or `:insufficient_scope`.
+`client_id` and `token_age_seconds` are attached only when cryptographic
+signature verification succeeded and a later claim, revocation, or scope check
+failed, and only when the verified token provides a safe single-line `client_id`
+(at most 256 bytes, no control characters) or a valid non-negative `iat` (within
+clock skew). Token contents, secrets, arbitrary claims, raw exceptions, and
+stack traces are never attached. Refusals outside the bounded reason set (such
+as DPoP proof errors or replay, sender-constraint mismatches, `not_yet_valid`,
+RFC 9470 step-up challenges, non-revocation `:principal` rejections, 503
+outages, verifier exceptions, and `:mount_policy` denials) omit `reason`. Do
+not use `client_id` as a metric label because its cardinality is unbounded.
+
 `auth/policy_failure` can report the `:mount_policy` category. A failed
 `principal_binding` callback emits `principal_binding/exception`, and a failed
 `context_builder` callback emits `context_builder/exception`; both remain

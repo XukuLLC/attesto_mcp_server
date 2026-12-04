@@ -83,6 +83,7 @@ defmodule AttestoMCP.Server.Plug do
 
   alias AttestoMCP.Server.{
     AuthOutcome,
+    AuthRefusal,
     Error,
     HeaderName,
     HostCallback,
@@ -847,7 +848,7 @@ defmodule AttestoMCP.Server.Plug do
             end
 
           {:halt, auth_conn} ->
-            auth_refusal(:invalid_credentials)
+            auth_refusal(:invalid_credentials, AuthRefusal.metadata(auth_conn))
             record_auth_failure(prechecked_conn, auth_conn, state, reservation_key)
 
           {:error, %Error{} = error} ->
@@ -1246,10 +1247,13 @@ defmodule AttestoMCP.Server.Plug do
       |> put_challenge_policy(state)
 
     try do
-      checked = AttestoMCP.Plug.ProtectResource.authenticate(conn, state.auth_boundary)
+      {checked, captured} =
+        AuthRefusal.capture(fn ->
+          AttestoMCP.Plug.ProtectResource.authenticate(conn, state.auth_boundary)
+        end)
 
       if checked.halted do
-        {:halt, checked}
+        {:halt, AuthRefusal.attach(checked, conn, state.auth_opts, captured)}
       else
         checked
         |> canonicalize_auth_assigns(state.auth_opts)
@@ -1369,7 +1373,12 @@ defmodule AttestoMCP.Server.Plug do
       )
 
     if checked.halted do
-      auth_refusal(if(checked.status == 403, do: :insufficient_scope, else: :invalid_credentials))
+      if checked.status == 403 do
+        auth_refusal(:insufficient_scope, AuthRefusal.insufficient_scope(conn, state.auth_opts))
+      else
+        auth_refusal(:invalid_credentials)
+      end
+
       {:scope_halt, checked, List.wrap(scopes)}
     else
       {:ok, checked}
@@ -1414,6 +1423,7 @@ defmodule AttestoMCP.Server.Plug do
     |> maybe_put_public_audience(audience)
     |> Keyword.put_new(:challenge_scopes, [])
     |> Keyword.put(:send_error, &__MODULE__.attesto_send_error/3)
+    |> AuthRefusal.wrap_boundary_options(auth_opts)
     |> AttestoMCP.Plug.ProtectResource.prepare()
   end
 
@@ -1461,8 +1471,13 @@ defmodule AttestoMCP.Server.Plug do
     |> halt()
   end
 
-  defp auth_refusal(category) do
-    Telemetry.execute([:auth, :refusal], %{count: 1}, %{category: category, transport: :http})
+  defp auth_refusal(category, diagnostics \\ %{}) when is_map(diagnostics) do
+    metadata =
+      diagnostics
+      |> Map.take([:reason, :client_id, :token_age_seconds])
+      |> Map.merge(%{category: category, transport: :http})
+
+    Telemetry.execute([:auth, :refusal], %{count: 1}, metadata)
   end
 
   defp auth_policy_failure(category, error) do
