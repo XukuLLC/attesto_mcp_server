@@ -10,14 +10,13 @@ defmodule AttestoMCP.Server.AuthRefusal do
 
   import Plug.Conn, only: [get_req_header: 2, put_private: 3]
 
-  alias Attesto.{NumericDate, ResourceContext, Token}
+  alias Attesto.{NumericDate, ResourceContext, Telemetry, Token}
   alias AttestoMCP.Server.AuthOutcome
 
   @diagnostic_process_key :attesto_mcp_server_auth_refusal_capture
   @diagnostic_private_key :attesto_mcp_server_auth_refusal_diagnostics
   @error_assign :attesto_mcp_oauth_error
   @default_claims_key :attesto_mcp_claims
-  @max_client_id_bytes 256
   @future_iat_skew_seconds NumericDate.default_clock_skew_seconds()
 
   @type reason ::
@@ -173,14 +172,7 @@ defmodule AttestoMCP.Server.AuthRefusal do
 
   @doc "Sanitizes a verified `client_id` claim for telemetry metadata."
   @spec sanitize_client_id(term()) :: {:ok, String.t()} | :error
-  def sanitize_client_id(value)
-      when is_binary(value) and byte_size(value) > 0 and byte_size(value) <= @max_client_id_bytes do
-    if String.valid?(value) and valid_identifier?(value),
-      do: {:ok, value},
-      else: :error
-  end
-
-  def sanitize_client_id(_value), do: :error
+  defdelegate sanitize_client_id(value), to: Telemetry
 
   @doc "Computes a non-negative `token_age_seconds` from a verified `iat` claim."
   @spec token_age_seconds(term(), keyword()) :: {:ok, non_neg_integer()} | :error
@@ -493,26 +485,6 @@ defmodule AttestoMCP.Server.AuthRefusal do
       :error -> metadata
     end
   end
-
-  defp valid_identifier?(value) do
-    String.trim(value) != "" and no_control_characters?(value)
-  end
-
-  defp no_control_characters?(<<>>), do: true
-
-  defp no_control_characters?(<<codepoint::utf8, rest::binary>>) do
-    if control_codepoint?(codepoint),
-      do: false,
-      else: no_control_characters?(rest)
-  end
-
-  defp no_control_characters?(_invalid), do: false
-
-  defp control_codepoint?(cp) when cp < 0x20, do: true
-  defp control_codepoint?(cp) when cp >= 0x7F and cp <= 0x9F, do: true
-  defp control_codepoint?(0x2028), do: true
-  defp control_codepoint?(0x2029), do: true
-  defp control_codepoint?(_cp), do: false
 
   defp update_capture(fun) when is_function(fun, 1) do
     case Process.get(@diagnostic_process_key) do

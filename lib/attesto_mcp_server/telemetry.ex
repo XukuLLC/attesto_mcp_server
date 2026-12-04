@@ -29,6 +29,13 @@ defmodule AttestoMCP.Server.Telemetry do
   a safe single-line `client_id` (at most 256 bytes) or a valid non-negative
   `iat`. Token contents, secrets, arbitrary claims, raw exceptions, and stack
   traces are never attached. Do not use `:client_id` as a metric label.
+  A sanitized `client_id` is safe as structured telemetry metadata but is not
+  quoted or escaped for a textual log format; handlers must escape it for their
+  output sink.
+
+  Both refusal and policy-failure events retain the mount's trusted
+  `telemetry_metadata`, allowing a host with multiple MCP mounts to attribute
+  the event without adding unbounded request data.
 
   The `[:attesto_mcp_server, :auth, :policy_failure]` event reports an invalid
   revocation result, a caught host-policy callback failure, or an HTTP verifier

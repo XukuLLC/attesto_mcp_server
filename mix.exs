@@ -1,7 +1,7 @@
 defmodule AttestoMCP.Server.MixProject do
   use Mix.Project
 
-  @version "3.14.0"
+  @version "3.14.1"
   @source_url "https://github.com/XukuLLC/attesto_mcp_server"
 
   def project do
@@ -33,6 +33,7 @@ defmodule AttestoMCP.Server.MixProject do
 
   defp deps do
     [
+      attesto_dep(),
       attesto_mcp_dep(),
       # Security floor only: this package makes no JOSE calls of its own, but
       # every AttestoMCP release it admits verifies tokens through JOSE.
@@ -60,6 +61,21 @@ defmodule AttestoMCP.Server.MixProject do
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       {:dialyxir, "~> 1.4", only: :dev, runtime: false}
     ]
+  end
+
+  # The server uses Attesto's core URI, claim, token, and telemetry helpers
+  # directly. Keep that dependency explicit, and permit coordinated source
+  # testing only when the caller opts in. Package tasks always resolve the Hex
+  # requirement so a sibling checkout cannot leak into package metadata.
+  defp attesto_dep do
+    local_path = Path.expand("../attesto", __DIR__)
+
+    if System.get_env("ATTESTO_PATH") in ~w(1 true) and source_checkout?(local_path) and
+         not release_task?() do
+      {:attesto, path: local_path, override: true}
+    else
+      {:attesto, ">= 2.36.0 and < 3.0.0"}
+    end
   end
 
   # Opt in explicitly for source-linked Attesto-family development. Package

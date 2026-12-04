@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.14.1] - 2026-12-04
+
+### Fixed
+
+- `auth/refusal` and `auth/policy_failure` now retain the mount's trusted
+  `telemetry_metadata`, allowing multi-mount hosts to attribute failures.
+- Auth refusal client IDs use the shared Attesto sanitizer, rejecting C1 and
+  Unicode bidirectional controls and documenting that structured metadata is
+  not pre-escaped for textual log formats. This release requires
+  `attesto >= 2.36.0 and < 3.0.0` directly.
+
 ## [3.14.0] - 2026-12-04
 
 ### Added
