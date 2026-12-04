@@ -5,6 +5,11 @@ Add an MCP server to an Elixir or Phoenix application.
 catalog, request validation, and [Attesto](https://hex.pm/packages/attesto)
 authorization in one Apache-2.0 package.
 
+First-class registration helpers publish negotiated MCP Apps and
+integrity-bound MCP Skills without per-client catalog code. Apps retain a
+text fallback for clients without UI support; Skills are discoverable through
+the `2026-07-28` extension methods and readable through ordinary resources.
+
 Start with the [setup guide](docs/setup.md) for a working tool, then add a
 transport, authentication, application policy, and deployment settings as
 needed. The [usage reference](docs/usage.md) contains the detailed contracts
@@ -206,9 +211,10 @@ authorization-server choices.
 ## What application code owns
 
 The package handles protocol negotiation, authenticated transport, catalog
-discovery, request validation, bounded execution, result validation, sessions,
-subscriptions, and neutral authorization failures. Application code supplies
-the useful part: registered tools, resources, prompts, completion handlers, and
+discovery, MCP App negotiation, MCP Skill manifests, request validation,
+bounded execution, result validation, sessions, subscriptions, and neutral
+authorization failures. Application code supplies the useful part: registered
+tools, resources, prompts, apps, skills, completion handlers, and
 business-policy callbacks.
 
 Session-bound transports default to 128 active sessions per principal and

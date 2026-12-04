@@ -56,7 +56,7 @@ defmodule AttestoMCP.Server.Presentation do
   authorization mechanism.
   """
 
-  alias AttestoMCP.Server.{Error, HostCallback, Icons, RequestMeta, Schema, Telemetry, Text}
+  alias AttestoMCP.Server.{Apps, Error, HostCallback, Icons, RequestMeta, Schema, Telemetry, Text}
 
   @max_instructions_bytes Text.max_instructions_bytes()
   @max_title_bytes Text.max_title_bytes()
@@ -128,6 +128,12 @@ defmodule AttestoMCP.Server.Presentation do
   @doc false
   @spec tools([map()], keyword(), map()) :: {:ok, [map()]} | {:error, Error.t()}
   def tools(descriptors, opts, context) do
+    with {:ok, descriptors} <- custom_tools(descriptors, opts, context) do
+      {:ok, Apps.present_tools(descriptors, context)}
+    end
+  end
+
+  defp custom_tools(descriptors, opts, context) do
     case opts[:tool_presentation] do
       nil ->
         {:ok, descriptors}

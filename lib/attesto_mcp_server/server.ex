@@ -10,6 +10,7 @@ defmodule AttestoMCP.Server do
   use GenServer
 
   alias AttestoMCP.Server.{
+    Apps,
     CachePolicy,
     Cursor,
     Elicitation,
@@ -33,6 +34,7 @@ defmodule AttestoMCP.Server do
     ScopeMap,
     ScopePolicy,
     Session,
+    Skills,
     Stores,
     Subscriptions,
     Tasks,
@@ -74,7 +76,7 @@ defmodule AttestoMCP.Server do
   # Hosts forward them as outbound header values, so control characters
   # (CR and LF in particular) and non-ASCII bytes are refused.
   @trace_header_value_pattern ~r/\A[\t\x20-\x7E]*\z/
-  @primitive_types [:tool, :resource, :template, :prompt, :completion]
+  @primitive_types [:tool, :resource, :template, :prompt, :completion, :skill]
   @cache_hint_fields ["ttlMs", "cacheScope"]
   @session_pg_scope AttestoMCP.Server.SessionCluster
   defstruct [
@@ -163,6 +165,45 @@ defmodule AttestoMCP.Server do
   def register_completion(server, name, definition),
     do: register(server, :completion, name, definition)
 
+  @doc "Atomically registers an MCP App tool and its HTML resource."
+  @spec register_app(pid() | atom(), String.t(), definition(), definition()) ::
+          :ok | {:error, term()}
+  def register_app(server, tool_name, tool_definition, app_definition) do
+    with {:ok, registrations} <-
+           Apps.registrations(tool_name, tool_definition, app_definition) do
+      register_all(server, registrations)
+    end
+  end
+
+  @doc "Builds the atomic registrations for an MCP App tool and resource."
+  @spec app_registrations(String.t(), definition(), definition()) ::
+          {:ok, [Registry.registration()]} | {:error, term()}
+  def app_registrations(tool_name, tool_definition, app_definition),
+    do: Apps.registrations(tool_name, tool_definition, app_definition)
+
+  @doc "Builds MCP App registrations, raising when the definition is invalid."
+  @spec app_registrations!(String.t(), definition(), definition()) ::
+          [Registry.registration()]
+  def app_registrations!(tool_name, tool_definition, app_definition),
+    do: Apps.registrations!(tool_name, tool_definition, app_definition)
+
+  @doc "Atomically registers an MCP Skill entry and all of its resources."
+  @spec register_skill(pid() | atom(), String.t(), definition()) :: :ok | {:error, term()}
+  def register_skill(server, uri, package) do
+    with {:ok, registrations} <- Skills.registrations(uri, package) do
+      register_all(server, registrations)
+    end
+  end
+
+  @doc "Builds the atomic registrations for an MCP Skill and its resources."
+  @spec skill_registrations(String.t(), definition()) ::
+          {:ok, [Registry.registration()]} | {:error, term()}
+  def skill_registrations(uri, package), do: Skills.registrations(uri, package)
+
+  @doc "Builds MCP Skill registrations, raising when the package is invalid."
+  @spec skill_registrations!(String.t(), definition()) :: [Registry.registration()]
+  def skill_registrations!(uri, package), do: Skills.registrations!(uri, package)
+
   @doc "Registers one supported primitive type."
   @spec register(pid() | atom(), atom(), String.t(), definition()) :: :ok | {:error, term()}
   def register(server, type, identity, definition),
@@ -245,7 +286,10 @@ defmodule AttestoMCP.Server do
 
         context =
           context
-          |> Map.put_new(:server_capabilities, capabilities(runtime.opts))
+          |> Map.put_new(
+            :server_capabilities,
+            capabilities(runtime.opts, runtime.extension_support, era)
+          )
           |> Map.put_new(:protocol_version, raw_version)
           |> enrich_logging_context(runtime, era)
 
@@ -1406,6 +1450,7 @@ defmodule AttestoMCP.Server do
          subscriptions: state.subscriptions,
          request_store: state.request_store,
          opts: state.opts,
+         extension_support: extension_support(state.definitions),
          server: self()
        }, state}
 
@@ -4948,7 +4993,7 @@ defmodule AttestoMCP.Server do
       result =
         %{
           "supportedVersions" => runtime.opts[:protocol_versions],
-          "capabilities" => capabilities(runtime.opts),
+          "capabilities" => capabilities(runtime.opts, runtime.extension_support, @modern),
           "resultType" => "complete",
           "_meta" => %{"io.modelcontextprotocol/serverInfo" => server_info(runtime.opts)}
         }
@@ -4973,7 +5018,7 @@ defmodule AttestoMCP.Server do
              maybe_put_instructions(
                %{
                  "protocolVersion" => selected,
-                 "capabilities" => legacy_capabilities(runtime.opts),
+                 "capabilities" => legacy_capabilities(runtime.opts, runtime.extension_support),
                  "serverInfo" => Implementation.for_revision(server_info(runtime.opts), selected)
                },
                instructions
@@ -5102,6 +5147,21 @@ defmodule AttestoMCP.Server do
       list_options(runtime.opts, opts)
     )
   end
+
+  defp dispatch_revision(@modern, "skills/list", params, context, runtime, opts) do
+    list_result(
+      runtime.registry,
+      :skill,
+      params,
+      context,
+      @modern,
+      "skills",
+      list_options(runtime.opts, opts)
+    )
+  end
+
+  defp dispatch_revision(@modern, "skills/get", params, context, runtime, opts),
+    do: get_skill(params, context, runtime, opts)
 
   defp dispatch_revision(era, "tools/call", params, context, runtime, opts),
     do: call_tool(params, context, runtime, opts, era)
@@ -5294,7 +5354,13 @@ defmodule AttestoMCP.Server do
 
   defp list_result(registry, type, params, context, era, key, opts) do
     registered = Registry.list(registry, type)
-    values = Enum.filter(registered, &definition_visible?(&1, context, opts))
+
+    values =
+      Enum.filter(registered, fn definition ->
+        definition_visible?(definition, context, opts) and
+          (type != :tool or Apps.list_visible?(definition, context))
+      end)
+
     version = context[:protocol_version]
 
     # Visibility is decided first; presentation only sees visible tools. When
@@ -5309,7 +5375,9 @@ defmodule AttestoMCP.Server do
             invariant?:
               length(values) <= page_size(opts) and
                 Enum.all?(registered, &unrestricted_definition?(&1, opts)),
-            personalized?: type == :tool and Presentation.dynamic_tools?(opts)
+            personalized?:
+              type == :tool and
+                (Presentation.dynamic_tools?(opts) or Apps.catalog?(registered))
           )
         end
 
@@ -5352,6 +5420,7 @@ defmodule AttestoMCP.Server do
   defp list_method(:resource), do: "resources/list"
   defp list_method(:template), do: "resources/templates/list"
   defp list_method(:prompt), do: "prompts/list"
+  defp list_method(:skill), do: "skills/list"
 
   # A page that carries a continuation cursor is never fresher than that
   # cursor, which the server stops accepting once its lifetime ends.
@@ -5368,7 +5437,8 @@ defmodule AttestoMCP.Server do
   end
 
   defp export_catalog(:tool, values, version, context, opts) do
-    if Presentation.dynamic_tools?(opts) or export_schema_dialect?(opts, version) do
+    if Presentation.dynamic_tools?(opts) or Apps.catalog?(values) or
+         export_schema_dialect?(opts, version) do
       with {:ok, descriptors} <-
              values
              |> Enum.map(&public_definition(:tool, &1))
@@ -5386,6 +5456,39 @@ defmodule AttestoMCP.Server do
   end
 
   defp export_catalog(_type, _values, _version, _context, _opts), do: {:ok, nil}
+
+  defp get_skill(%{"uri" => uri}, context, runtime, opts) when is_binary(uri) do
+    policy_opts = list_options(runtime.opts, opts)
+
+    case Registry.fetch(runtime.registry, :skill, uri) do
+      {:ok, skill} ->
+        if definition_visible?(skill, context, policy_opts) do
+          result =
+            %{
+              "resultType" => "complete",
+              "skill" => public_definition(:skill, skill)
+            }
+            |> Map.merge(
+              cache_hints("skills/get", policy_opts, context,
+                definition: skill,
+                definition_type: :skill,
+                invariant?: unrestricted_definition?(skill, policy_opts),
+                personalized?: false
+              )
+            )
+
+          {:ok, result}
+        else
+          {:error, Error.invalid_params(%{"uri" => uri})}
+        end
+
+      :error ->
+        {:error, Error.invalid_params(%{"uri" => uri})}
+    end
+  end
+
+  defp get_skill(_params, _context, _runtime, _opts),
+    do: {:error, Error.invalid_params(%{"reason" => "skill_uri_required"})}
 
   # The 2025-06-18 Tool type has no `$schema` member, so the explicit dialect
   # is exported only for revisions that define it.
@@ -5547,7 +5650,9 @@ defmodule AttestoMCP.Server do
     candidate =
       registry
       |> Registry.candidates(:tool, name)
-      |> Enum.find(&(selected_policy? or visible?(&1, context)))
+      |> Enum.find(fn tool ->
+        Apps.callable?(tool, context) and (selected_policy? or visible?(tool, context))
+      end)
 
     case candidate do
       nil ->
@@ -6410,6 +6515,15 @@ defmodule AttestoMCP.Server do
     |> maybe_map_put("_meta", item[:_meta] || item["_meta"])
   end
 
+  defp public_definition(:skill, item) do
+    %{
+      "uri" => item.uri,
+      "frontmatter" => item.frontmatter,
+      "resources" => item.resources
+    }
+    |> maybe_map_put("_meta", item[:_meta] || item["_meta"])
+  end
+
   defp public_definition(type, item, version),
     do: type |> public_definition(item) |> revision_descriptor(version)
 
@@ -6637,7 +6751,7 @@ defmodule AttestoMCP.Server do
 
   defp safe_uri?(uri), do: Output.safe_uri?(uri)
 
-  defp capabilities(opts) do
+  defp capabilities(opts, extension_support, era) do
     base = opts[:capabilities] || %{}
 
     base
@@ -6645,16 +6759,58 @@ defmodule AttestoMCP.Server do
     |> put_capability_defaults("resources", %{"listChanged" => true})
     |> put_capability_defaults("prompts", %{"listChanged" => true})
     |> put_capability_defaults("completions", %{})
+    |> put_registered_extensions(extension_support, era)
     |> remove_task_extensions()
   end
 
-  defp legacy_capabilities(opts) do
-    base = capabilities(opts)
+  defp legacy_capabilities(opts, extension_support) do
+    base = capabilities(opts, extension_support, @legacy)
     resources = Map.get(base, "resources", %{}) |> Map.put("subscribe", true)
 
     base
     |> Map.put("resources", resources)
     |> Map.put("logging", %{})
+  end
+
+  defp put_registered_extensions(capabilities, extension_support, era) do
+    capabilities =
+      if extension_support.apps?,
+        do: put_extension_default(capabilities, Apps.extension(), %{}),
+        else: capabilities
+
+    if era == @modern and extension_support.skills?,
+      do: put_extension_default(capabilities, Skills.extension(), %{}),
+      else: capabilities
+  end
+
+  defp extension_support(definitions) do
+    %{
+      apps?: definitions |> Map.fetch!(:tool) |> Map.values() |> Apps.catalog?(),
+      skills?: map_size(Map.fetch!(definitions, :skill)) > 0
+    }
+  end
+
+  defp put_extension_default(capabilities, id, defaults) do
+    extensions = Map.get(capabilities, "extensions", Map.get(capabilities, :extensions, %{}))
+
+    extensions =
+      if is_map(extensions) do
+        current =
+          Enum.find_value(extensions, fn {key, value} ->
+            if to_string(key) == id, do: value
+          end)
+
+        extensions
+        |> Enum.reject(fn {key, _value} -> to_string(key) == id end)
+        |> Map.new()
+        |> Map.put(id, if(is_map(current), do: current, else: defaults))
+      else
+        %{id => defaults}
+      end
+
+    capabilities
+    |> Map.delete(:extensions)
+    |> Map.put("extensions", extensions)
   end
 
   defp put_capability_defaults(capabilities, key, defaults) do

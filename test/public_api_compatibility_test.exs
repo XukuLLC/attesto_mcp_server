@@ -10,7 +10,9 @@ defmodule AttestoMCP.Server.PublicAPICompatibilityTest do
              "prompts/list",
              "resources/list",
              "resources/templates/list",
-             "resources/read"
+             "resources/read",
+             "skills/list",
+             "skills/get"
            ]
 
     assert Icons.max_icons() == 16

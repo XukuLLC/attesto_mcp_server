@@ -2,7 +2,7 @@ defmodule AttestoMCP.Server.Registry do
   @moduledoc "Deterministic, authorization-filtered MCP primitive registry."
 
   @typedoc "Supported registration categories."
-  @type primitive :: :tool | :resource | :template | :prompt | :completion
+  @type primitive :: :tool | :resource | :template | :prompt | :completion | :skill
 
   @typedoc "A normalized JSON-compatible primitive definition."
   @type definition :: map()
@@ -17,12 +17,13 @@ defmodule AttestoMCP.Server.Registry do
     Icons,
     Output,
     Schema,
+    Skills,
     ScopeMap,
     Text,
     UriTemplate
   }
 
-  @types [:tool, :resource, :template, :prompt, :completion]
+  @types [:tool, :resource, :template, :prompt, :completion, :skill]
   @max_identity_bytes 256
   @max_name_bytes 64
   @max_definition_depth 64
@@ -49,6 +50,8 @@ defmodule AttestoMCP.Server.Registry do
     "arguments" => :arguments,
     "ref" => :ref,
     "reference" => :reference,
+    "frontmatter" => :frontmatter,
+    "resources" => :resources,
     "uri" => :uri,
     "uri_template" => :uri_template,
     "uriTemplate" => :uri_template,
@@ -511,6 +514,7 @@ defmodule AttestoMCP.Server.Registry do
   defp json_fields(:template), do: [:annotations]
   defp json_fields(:prompt), do: [:annotations]
   defp json_fields(:completion), do: [:annotations]
+  defp json_fields(:skill), do: [:annotations, :frontmatter, :resources]
 
   defp normalize_json_fields(definition, fields) do
     Enum.reduce_while(fields, {:ok, definition}, fn field, {:ok, acc} ->
@@ -729,6 +733,27 @@ defmodule AttestoMCP.Server.Registry do
      )}
   end
 
+  defp defaults(:skill, identity, definition) do
+    frontmatter = definition[:frontmatter] || %{}
+
+    {:ok,
+     Map.merge(
+       %{
+         identity: identity,
+         uri: identity,
+         name: frontmatter["name"] || frontmatter[:name] || identity,
+         description: frontmatter["description"] || frontmatter[:description] || "",
+         frontmatter: frontmatter,
+         resources: [],
+         annotations: %{},
+         required_scopes: [],
+         alternative_scope_sets: [],
+         handler: nil
+       },
+       definition
+     )}
+  end
+
   defp validate_common(value, max_bytes) do
     with :ok <- valid_text(value[:name], :name),
          :ok <-
@@ -810,8 +835,9 @@ defmodule AttestoMCP.Server.Registry do
 
   # Definition cache policies apply where one definition is selected for a
   # standard cacheable operation, which is `resources/read`.
-  defp validate_type(type, %{cache: _policy}, _max_bytes) when type not in [:resource, :template],
-    do: {:error, {:invalid_definition, :cache}}
+  defp validate_type(type, %{cache: _policy}, _max_bytes)
+       when type not in [:resource, :template, :skill],
+       do: {:error, {:invalid_definition, :cache}}
 
   defp validate_type(:tool, value, max_bytes) do
     with :ok <- valid_name(value[:name], :name),
@@ -852,6 +878,8 @@ defmodule AttestoMCP.Server.Registry do
         else: {:error, {:invalid_definition, :completion_ref}}
     end
   end
+
+  defp validate_type(:skill, value, _max_bytes), do: Skills.validate_entry(value)
 
   defp optional_schema(nil, _max_bytes), do: :ok
 
@@ -986,6 +1014,9 @@ defmodule AttestoMCP.Server.Registry do
 
       :template ->
         if valid_template(identity), do: :ok, else: {:error, {:invalid_definition, :uri_template}}
+
+      :skill ->
+        valid_uri(identity)
 
       type when type in [:tool, :prompt, :completion] ->
         if valid_name(identity, :identity) == :ok,

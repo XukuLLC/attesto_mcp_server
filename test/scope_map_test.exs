@@ -19,6 +19,8 @@ defmodule AttestoMCP.Server.ScopeMapTest do
     "resources/templates/list",
     "resources/unsubscribe",
     "server/discover",
+    "skills/get",
+    "skills/list",
     "subscriptions/listen",
     "tools/call",
     "tools/list"

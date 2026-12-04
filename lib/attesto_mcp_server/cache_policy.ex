@@ -24,7 +24,8 @@ defmodule AttestoMCP.Server.CachePolicy do
 
   `:methods` accepts the standard cacheable operations: `server/discover`,
   `tools/list`, `prompts/list`, `resources/list`, `resources/templates/list`,
-  and `resources/read`. A resource or resource-template definition may carry
+  `resources/read`, `skills/list`, and `skills/get`. A resource,
+  resource-template, or skill definition may carry
   its own `cache: [ttl_ms: ..., scope: ...]` policy for `resources/read`, even
   without a server-level `:cache_policy` option. Each
   policy may set `:ttl_ms` (a non-negative integer), `:scope` (`:private` or
@@ -86,7 +87,9 @@ defmodule AttestoMCP.Server.CachePolicy do
     "prompts/list",
     "resources/list",
     "resources/templates/list",
-    "resources/read"
+    "resources/read",
+    "skills/list",
+    "skills/get"
   ]
   @config_keys [:methods, :resolver, :max_ttl_ms]
   @policy_keys %{"ttl_ms" => :ttl_ms, "scope" => :scope}

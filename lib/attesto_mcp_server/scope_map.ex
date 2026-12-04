@@ -25,6 +25,8 @@ defmodule AttestoMCP.Server.ScopeMap do
                        "resources/unsubscribe",
                        "prompts/list",
                        "prompts/get",
+                       "skills/list",
+                       "skills/get",
                        "completion/complete",
                        "subscriptions/listen"
                      ])
@@ -82,6 +84,9 @@ defmodule AttestoMCP.Server.ScopeMap do
   def default_scopes(method)
       when method in ["resources/list", "resources/read", "resources/templates/list"],
       do: [AttestoMCP.Scopes.resources_read()]
+
+  def default_scopes(method) when method in ["skills/list", "skills/get"],
+    do: [AttestoMCP.Scopes.resources_read()]
 
   def default_scopes(method)
       when method in ["resources/subscribe", "resources/unsubscribe"],

@@ -99,6 +99,8 @@ defmodule AttestoMCP.Server.Telemetry do
                    "resources/unsubscribe",
                    "prompts/list",
                    "prompts/get",
+                   "skills/list",
+                   "skills/get",
                    "completion/complete",
                    "subscriptions/listen",
                    "logging/setLevel",
