@@ -244,6 +244,36 @@ defmodule AttestoMCP.Server.API do
   @spec register_completion(server(), String.t(), definition()) :: :ok | {:error, term()}
   defdelegate register_completion(server, name, definition), to: AttestoMCP.Server
 
+  @doc "Atomically registers an MCP App tool and its `ui://` HTML resource."
+  @spec register_app(server(), String.t(), definition(), definition()) ::
+          :ok | {:error, term()}
+  defdelegate register_app(server, tool_name, tool_definition, app_definition),
+    to: AttestoMCP.Server
+
+  @doc "Builds startup registrations for an MCP App without mutating a server."
+  @spec app_registrations(String.t(), definition(), definition()) ::
+          {:ok, [registration()]} | {:error, term()}
+  defdelegate app_registrations(tool_name, tool_definition, app_definition),
+    to: AttestoMCP.Server
+
+  @doc "Builds startup registrations for an MCP App, raising on invalid input."
+  @spec app_registrations!(String.t(), definition(), definition()) :: [registration()]
+  defdelegate app_registrations!(tool_name, tool_definition, app_definition),
+    to: AttestoMCP.Server
+
+  @doc "Atomically registers an MCP Skill and its integrity-bound resources."
+  @spec register_skill(server(), String.t(), definition()) :: :ok | {:error, term()}
+  defdelegate register_skill(server, uri, package), to: AttestoMCP.Server
+
+  @doc "Builds startup registrations for an MCP Skill without mutating a server."
+  @spec skill_registrations(String.t(), definition()) ::
+          {:ok, [registration()]} | {:error, term()}
+  defdelegate skill_registrations(uri, package), to: AttestoMCP.Server
+
+  @doc "Builds startup registrations for an MCP Skill, raising on invalid input."
+  @spec skill_registrations!(String.t(), definition()) :: [registration()]
+  defdelegate skill_registrations!(uri, package), to: AttestoMCP.Server
+
   @doc "Registers one primitive of a supported type."
   @spec register(server(), atom(), String.t(), definition()) :: :ok | {:error, term()}
   def register(server, type, identity, definition),

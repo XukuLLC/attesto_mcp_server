@@ -1,5 +1,33 @@
 # Changelog
 
+## [3.13.0] - 2026-12-04
+
+### Added
+
+- `AttestoMCP.Server.API.register_app/4`, `app_registrations/3`, and
+  `app_registrations!/3` atomically register an MCP App tool and its static
+  `ui://` HTML resource. The server advertises `io.modelcontextprotocol/ui`
+  automatically, presents UI metadata only to clients that declare the MCP App
+  media type, retains text fallback, and enforces app-only visibility for
+  incapable clients. UI resources inherit the tool's authorization policy.
+- `AttestoMCP.Server.API.register_skill/3`, `skill_registrations/2`, and
+  `skill_registrations!/2` publish static Agent Skills with complete SHA-256
+  manifests. MCP `2026-07-28` servers advertise
+  `io.modelcontextprotocol/skills` and implement `skills/list` and
+  `skills/get`; files remain standard resources. The fixed 512-resource and
+  16 MiB per-skill limits are enforced. The optional directory-read method is
+  not advertised.
+- `AttestoMCP.Server.Test.list_skills/2` and `get_skill/3` exercise the Skills
+  methods through the normal dispatch path.
+
+### Behavior change
+
+- Registered `_meta.ui` tool metadata now participates in automatic MCP Apps
+  negotiation even when it was added through the generic registration API.
+  Clients that do not declare `text/html;profile=mcp-app` receive the ordinary
+  tool descriptor without UI metadata; app-only tools are omitted and cannot
+  be called by those clients.
+
 ## [3.12.1] - 2026-12-01
 
 ### Behavior change

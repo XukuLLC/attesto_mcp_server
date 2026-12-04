@@ -215,6 +215,26 @@ defmodule AttestoMCP.Server.Test do
   @spec list_prompts(AttestoMCP.Server.API.server(), [option()]) :: map()
   def list_prompts(server, opts \\ []), do: list(server, "prompts/list", opts)
 
+  @doc "Lists one page of MCP Skills."
+  @spec list_skills(AttestoMCP.Server.API.server(), [option()]) :: map()
+  def list_skills(server, opts \\ []) do
+    if Keyword.get(opts, :protocol_version, @modern) != @modern,
+      do: raise(ArgumentError, "skills/list is defined only for #{@modern}")
+
+    list(server, "skills/list", opts)
+  end
+
+  @doc "Gets one MCP Skill entry by its `SKILL.md` resource URI."
+  @spec get_skill(AttestoMCP.Server.API.server(), String.t(), [option()]) :: map()
+  def get_skill(server, uri, opts \\ []) when is_binary(uri) do
+    opts = options!(opts, @common_options)
+
+    if Keyword.get(opts, :protocol_version, @modern) != @modern,
+      do: raise(ArgumentError, "skills/get is defined only for #{@modern}")
+
+    send_request(server, "skills/get", %{"uri" => uri}, opts, [])
+  end
+
   @doc """
   Sends any request method through the shared builder.
 

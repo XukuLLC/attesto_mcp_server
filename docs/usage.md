@@ -13,7 +13,7 @@ Use these sections after the basic endpoint works:
 | Task | Reference |
 | --- | --- |
 | Integrate a Phoenix host or a manual HTTP adapter | [Phoenix installation](#phoenix-installation), [Bandit](#bandit-development-server), [resource metadata](#attesto-and-resource-metadata) |
-| Register tools, prompts, and resources; test handlers | [Registration](#registration), [focused tests](#focused-tool-tests) |
+| Register tools, prompts, resources, apps, and skills; test handlers | [Registration](#registration), [MCP Apps](#serving-an-mcp-app), [MCP Skills](#serving-mcp-skills), [focused tests](#focused-tool-tests) |
 | Apply business authorization and scope policy | [Mount authorization](#mount-authorization), [per-definition authorization](#per-definition-authorization), [scope policy](#limits-and-scope-policy) |
 | Add progress, subscriptions, or interactive input | [Notifications and logging](#handler-notifications-and-logging), [subscriptions and interactive requests](#modern-subscriptions-and-interactive-requests) |
 | Configure storage, clustering, and request limits | [Startup and durable sessions](#atomic-startup-telemetry-and-durable-sessions), [limits](#limits-and-scope-policy) |
@@ -1996,81 +1996,100 @@ changes. Registered definitions are never modified.
 
 ### Serving an MCP App
 
-Declare `io.modelcontextprotocol/ui` in the server's `:capabilities`. An MCP
-App tool links to a `ui://` resource using `_meta.ui.resourceUri` and can set
-`_meta.ui.visibility` to control where a host presents it. Serve the HTML
-resource with `mimeType: "text/html;profile=mcp-app"`. The resource content's
-`_meta.ui` can declare CSP, permissions, a dedicated origin, and a border
-preference.
+This integration follows the current
+[MCP Apps extension draft](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/draft/apps.mdx).
+The extension is not yet a base-protocol feature, so later drafts may require a
+compatibility update.
 
-The following registers a text-only tool and presents its UI variant for
-clients that declare support for the resource's media type. Use the same
-registration for `2026-07-28` discovery and `2025-11-25` initialization.
-`AttestoMCP.Server.API.client_extension/2` reads the current request's
-validated capabilities in `2026-07-28` and the negotiated session capabilities
-in `2025-11-25`.
+`register_app/4` atomically registers a tool and its `ui://` HTML resource.
+The server advertises `io.modelcontextprotocol/ui` automatically, adds the
+tool's `_meta.ui` only when the client declares
+`text/html;profile=mcp-app`, and keeps the tool's ordinary text result as the
+fallback. A tool with `visibility: ["app"]` is hidden and uncallable when the
+client did not negotiate MCP Apps.
 
 ```elixir
 alias AttestoMCP.Server.API
 
-extension = "io.modelcontextprotocol/ui"
-mime_type = "text/html;profile=mcp-app"
-uri = "ui://inventory/dashboard"
-
-present_tool = fn
-  %{"name" => "inventory"}, context ->
-    with {:ok, %{"mimeTypes" => types}} when is_list(types) <-
-           API.client_extension(context, extension),
-         true <- mime_type in types do
-      {:ok, %{"_meta" => %{"ui" => %{
-        "resourceUri" => uri,
-        "visibility" => ["model", "app"]
-      }}}}
-    else
-      _ -> :default
-    end
-
-  _tool, _context ->
-    :default
-end
-
-{:ok, server} = API.start_link(
-  capabilities: %{"extensions" => %{extension => %{}}},
-  tool_presentation: present_tool
-)
-
-:ok = API.register_tool(server, "inventory", %{
+:ok = API.register_app(server, "inventory", %{
   description: "Show the current inventory count.",
-  handler: fn _arguments, _context -> {:ok, "There are three items in stock."} end
-})
-
-:ok = API.register_resource(server, uri, %{
-  name: "Inventory dashboard",
-  mime_type: mime_type,
-  handler: fn _input, _context ->
-    {:ok, %{
-      "uri" => uri,
-      "mimeType" => mime_type,
-      "text" => "<!doctype html><html lang='en'><title>Inventory</title><h1>Inventory</h1></html>",
-      "_meta" => %{"ui" => %{
-        "csp" => %{},
-        "permissions" => %{},
-        "prefersBorder" => true
-      }}
-    }}
+  handler: fn _arguments, _context ->
+    {:ok, "There are three items in stock."}
   end
+}, %{
+  uri: "ui://inventory/dashboard",
+  name: "Inventory dashboard",
+  html: "<!doctype html><html lang='en'><title>Inventory</title><h1>Inventory</h1></html>",
+  visibility: ["model", "app"],
+  csp: %{connect_domains: ["https://api.example.com"]},
+  permissions: %{clipboard_write: %{}},
+  prefers_border: true
 })
 ```
 
-The tool returns meaningful text in both variants. The presentation callback
-adds the resource link per client, so a shared server can serve clients with
-different capabilities at the same time.
+Use `app_registrations!/3` in a startup `:registrations` catalog. The app
+resource inherits the tool's scopes and authorization callback, so a client
+cannot fetch the UI for a tool it cannot see. CSP supports connect, resource,
+frame, and base-URI domain lists; permissions support camera, microphone,
+geolocation, and clipboard writes. The static HTML must be a complete UTF-8
+document. Data remains in the tool result rather than being embedded into the
+template.
+
+The generic `_meta.ui`, `:capabilities`, `tool_presentation`, and
+`client_extension/2` APIs remain available for dynamic or experimental MCP App
+variants. Registered UI metadata still receives automatic per-client
+negotiation.
+
+### Serving MCP Skills
+
+This integration follows the official
+[beta Skills extension](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx)
+and the current
+[Agent Skills format](https://agentskills.io/specification).
+
+`register_skill/3` atomically registers a standards-conforming skill entry,
+its generated `SKILL.md`, and every supporting resource. It computes the
+required SHA-256 digests and byte sizes, enforces the extension's 512-file and
+16 MiB limits, and advertises `io.modelcontextprotocol/skills` automatically.
+The server implements `skills/list` and `skills/get` for `2026-07-28`; skill
+files use ordinary `resources/read`. Directory reads are not advertised.
+
+```elixir
+:ok = API.register_skill(server, "skill://inventory-workflow/SKILL.md", %{
+  frontmatter: %{
+    name: "inventory-workflow",
+    description: "Inspect inventory and explain shortages using the inventory tool",
+    metadata: %{owner: "operations"}
+  },
+  body: """
+
+  # Inventory workflow
+
+  Call `inventory`, then read `references/SHORTAGES.md` when stock is low.
+  """,
+  files: %{
+    "references/SHORTAGES.md" => "# Shortages\n\nReport the affected item and available count.\n"
+  }
+})
+```
+
+Use `skill_registrations!/2` to compose the skill into a startup catalog. The
+helper writes the supplied JSON-compatible frontmatter as YAML frontmatter and
+passes every field through to the skill entry. Supporting files may be a
+binary or `%{content: binary, mime_type: string}`. Scopes, alternative scope
+sets, authorization, and cache policy on the package apply to both the skill
+entry and all of its resources.
+
+The lower-level `{:skill, uri, definition}` primitive can publish a dynamic
+entry with `resources: "dynamic"`; the host must register every readable
+resource separately. Static, integrity-bound packages are preferred because
+some clients decline dynamic skills.
 
 ### Cache hints
 
 Modern complete results from `server/discover`, `tools/list`, `prompts/list`,
-`resources/list`, `resources/templates/list`, and `resources/read` carry
-`ttlMs` and `cacheScope`. The server does not cache responses. Without
+`resources/list`, `resources/templates/list`, `resources/read`, `skills/list`,
+and `skills/get` carry `ttlMs` and `cacheScope`. The server does not cache responses. Without
 `cache_policy` or a selected definition's `cache:` policy, `cache_ttl_ms`
 (default `30_000`) and a private scope apply,
 as in 2.3. `prompts/get` keeps emitting the same extra fields; it is not a
