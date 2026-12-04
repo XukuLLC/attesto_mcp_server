@@ -19,7 +19,8 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
                           :transport,
                           :reason,
                           :client_id,
-                          :token_age_seconds
+                          :token_age_seconds,
+                          :mount
                         ])
   @bounded_reasons MapSet.new([
                      :missing,
@@ -43,6 +44,7 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
     def missing_credential(_conn), do: :missing
     def raise_credential(_conn), do: raise("credential-secret-boom")
     def deny_mount(_context), do: false
+    def raise_mount(_context), do: raise("mount-policy-private-error")
   end
 
   setup do
@@ -59,7 +61,10 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
     on_exit(fn -> :telemetry.detach(handler_id) end)
 
     {:ok, server} =
-      DynamicSupervisor.start_child(AttestoMCP.Server.DynamicSupervisor, {Server, []})
+      DynamicSupervisor.start_child(
+        AttestoMCP.Server.DynamicSupervisor,
+        {Server, [telemetry_metadata: %{mount: "primary"}]}
+      )
 
     on_exit(fn ->
       DynamicSupervisor.terminate_child(AttestoMCP.Server.DynamicSupervisor, server)
@@ -201,8 +206,28 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
       assert challenge =~
                ~s(resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp")
 
-      metadata = assert_refusal(category: :invalid_credentials, reason: :missing)
+      metadata =
+        assert_refusal(category: :invalid_credentials, reason: :missing, mount: "primary")
+
       assert_no_attribution(metadata)
+
+      {:ok, secondary_server} =
+        DynamicSupervisor.start_child(
+          AttestoMCP.Server.DynamicSupervisor,
+          {Server, [telemetry_metadata: %{mount: "secondary"}]}
+        )
+
+      on_exit(fn ->
+        DynamicSupervisor.terminate_child(AttestoMCP.Server.DynamicSupervisor, secondary_server)
+      end)
+
+      secondary_response = mcp_request() |> Server.Plug.call(init_plug(secondary_server, config))
+      assert secondary_response.status == 401
+
+      secondary_metadata =
+        assert_refusal(category: :invalid_credentials, reason: :missing, mount: "secondary")
+
+      assert_no_attribution(secondary_metadata)
     end
 
     test "bare_bearer missing credentials challenge emits reason: :missing", %{
@@ -814,15 +839,43 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
       config: config
     } do
       token = mint_token(config, client_id: "client-mount-denied")
-      plug = init_plug(server, config, [], authorize: &Callbacks.deny_mount/1)
+
+      plug =
+        init_plug(server, config, [], authorize: &Callbacks.deny_mount/1)
 
       response = mcp_request() |> bearer(token) |> Server.Plug.call(plug)
       assert response.status == 403
       assert response.resp_body == "forbidden"
 
-      metadata = assert_refusal(category: :mount_policy)
+      metadata = assert_refusal(category: :mount_policy, mount: "primary")
       refute Map.has_key?(metadata, :reason)
       assert_no_attribution(metadata)
+    end
+
+    test "mount policy failures and refusals retain mount telemetry metadata", %{
+      server: server,
+      config: config
+    } do
+      token = mint_token(config, client_id: "client-mount-error")
+
+      plug =
+        init_plug(server, config, [], authorize: &Callbacks.raise_mount/1)
+
+      response = mcp_request() |> bearer(token) |> Server.Plug.call(plug)
+      assert response.status == 403
+
+      assert_receive {:refusal_diag_event, @policy_failure_event, %{count: 1}, policy_metadata}
+
+      assert policy_metadata == %{
+               category: :mount_policy,
+               error: :error,
+               mount: "primary"
+             }
+
+      refusal_metadata = assert_refusal(category: :mount_policy, mount: "primary")
+      refute Map.has_key?(refusal_metadata, :reason)
+      assert_no_attribution(refusal_metadata)
+      refute inspect(policy_metadata) =~ "mount-policy-private-error"
     end
 
     test "sender-constraint mismatch omits unmapped reason and keeps verified attribution", %{
@@ -1140,11 +1193,19 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
       assert {:ok, "https://client.example.com/oauth/client.json"} =
                AuthRefusal.sanitize_client_id("https://client.example.com/oauth/client.json")
 
+      assert {:ok, "client name=\"quoted\"\\path"} =
+               AuthRefusal.sanitize_client_id("client name=\"quoted\"\\path")
+
       assert :error = AuthRefusal.sanitize_client_id("")
       assert :error = AuthRefusal.sanitize_client_id("   ")
       assert :error = AuthRefusal.sanitize_client_id("a\nb")
       assert :error = AuthRefusal.sanitize_client_id("a\rb")
       assert :error = AuthRefusal.sanitize_client_id("a\tb")
+      assert :error = AuthRefusal.sanitize_client_id("a\u0085b")
+      assert :error = AuthRefusal.sanitize_client_id("a\u061Cb")
+      assert :error = AuthRefusal.sanitize_client_id("a\u200Eb")
+      assert :error = AuthRefusal.sanitize_client_id("a\u202Eb")
+      assert :error = AuthRefusal.sanitize_client_id("a\u2066b")
       assert :error = AuthRefusal.sanitize_client_id(<<97, 0, 98>>)
       assert :error = AuthRefusal.sanitize_client_id(<<255, 255>>)
       assert :error = AuthRefusal.sanitize_client_id(String.duplicate("x", 257))

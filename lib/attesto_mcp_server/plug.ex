@@ -848,7 +848,7 @@ defmodule AttestoMCP.Server.Plug do
             end
 
           {:halt, auth_conn} ->
-            auth_refusal(:invalid_credentials, AuthRefusal.metadata(auth_conn))
+            auth_refusal(state, :invalid_credentials, AuthRefusal.metadata(auth_conn))
             record_auth_failure(prechecked_conn, auth_conn, state, reservation_key)
 
           {:error, %Error{} = error} ->
@@ -1261,11 +1261,11 @@ defmodule AttestoMCP.Server.Plug do
       end
     rescue
       _error ->
-        auth_policy_failure(:verifier, :exception)
+        auth_policy_failure(state, :verifier, :exception)
         {:halt, conn |> auth_halt(401) |> AuthOutcome.mark(:verifier_failure)}
     catch
       kind, _reason ->
-        auth_policy_failure(:verifier, kind)
+        auth_policy_failure(state, :verifier, kind)
         {:halt, conn |> auth_halt(401) |> AuthOutcome.mark(:verifier_failure)}
     end
   end
@@ -1374,9 +1374,13 @@ defmodule AttestoMCP.Server.Plug do
 
     if checked.halted do
       if checked.status == 403 do
-        auth_refusal(:insufficient_scope, AuthRefusal.insufficient_scope(conn, state.auth_opts))
+        auth_refusal(
+          state,
+          :insufficient_scope,
+          AuthRefusal.insufficient_scope(conn, state.auth_opts)
+        )
       else
-        auth_refusal(:invalid_credentials)
+        auth_refusal(state, :invalid_credentials)
       end
 
       {:scope_halt, checked, List.wrap(scopes)}
@@ -1385,7 +1389,7 @@ defmodule AttestoMCP.Server.Plug do
     end
   rescue
     _ ->
-      auth_refusal(:invalid_credentials)
+      auth_refusal(state, :invalid_credentials)
       {:halt, auth_halt(conn, 401)}
   end
 
@@ -1471,20 +1475,21 @@ defmodule AttestoMCP.Server.Plug do
     |> halt()
   end
 
-  defp auth_refusal(category, diagnostics \\ %{}) when is_map(diagnostics) do
+  defp auth_refusal(state, category, diagnostics \\ %{}) when is_map(diagnostics) do
     metadata =
       diagnostics
       |> Map.take([:reason, :client_id, :token_age_seconds])
       |> Map.merge(%{category: category, transport: :http})
+      |> then(&telemetry_options(state, &1))
 
     Telemetry.execute([:auth, :refusal], %{count: 1}, metadata)
   end
 
-  defp auth_policy_failure(category, error) do
+  defp auth_policy_failure(state, category, error) do
     Telemetry.execute(
       [:auth, :policy_failure],
       %{count: 1},
-      %{category: category, error: error}
+      telemetry_options(state, %{category: category, error: error})
     )
   end
 
@@ -3612,14 +3617,14 @@ defmodule AttestoMCP.Server.Plug do
               HostCallback.invoke(callback, [context]) == true
             catch
               kind, _reason ->
-                auth_policy_failure(:mount_policy, kind)
+                auth_policy_failure(state, :mount_policy, kind)
                 false
             end
 
           if allowed? do
             {:ok, put_private(conn, @handler_context_private_key, context)}
           else
-            auth_refusal(:mount_policy)
+            auth_refusal(state, :mount_policy)
             :denied
           end
         end

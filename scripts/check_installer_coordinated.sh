@@ -305,7 +305,7 @@ digest_tree() {
   mix deps.get
   mix run --no-start -e '
     expected = [
-      {:attesto, ">= 2.29.0 and < 3.0.0"},
+      {:attesto, ">= 2.36.0 and < 3.0.0"},
       {:attesto_mcp, ">= 2.12.1 and < 3.0.0"},
       {:attesto_phoenix, ">= 4.24.0 and < 5.0.0"}
     ]

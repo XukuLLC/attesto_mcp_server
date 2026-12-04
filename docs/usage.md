@@ -2298,7 +2298,9 @@ stack traces are never attached. Refusals outside the bounded reason set (such
 as DPoP proof errors or replay, sender-constraint mismatches, `not_yet_valid`,
 RFC 9470 step-up challenges, non-revocation `:principal` rejections, 503
 outages, verifier exceptions, and `:mount_policy` denials) omit `reason`. Do
-not use `client_id` as a metric label because its cardinality is unbounded.
+not use `client_id` as a metric label because its cardinality is unbounded. The
+sanitized value is suitable as structured telemetry metadata but is not quoted
+or escaped for a textual log format; escape it for the output sink.
 
 `auth/policy_failure` can report the `:mount_policy` category. A failed
 `principal_binding` callback emits `principal_binding/exception`, and a failed
@@ -2309,6 +2311,9 @@ value-free and use the configured `exception_reporter` when applicable.
 it otherwise identifies the failing boundary through a safe
 `principal_policy`, `mount_policy`, or `verifier` category and an atom failure
 kind; it never includes the callback reason, token claims, or principal.
+Both `auth/refusal` and `auth/policy_failure` retain the mount's trusted
+`telemetry_metadata`, so a stable mount label can attribute failures in a host
+that serves more than one MCP endpoint.
 
 `session_store/failure` identifies the failed operation only through its bounded
 `source` atom. The outcome is `unavailable`, or `corrupt_discarded` when the
