@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.14.0] - 2026-12-04
+
+### Added
+
+- `[:attesto_mcp_server, :auth, :refusal]` now includes bounded refusal
+  diagnostics while preserving existing `category`, `transport`, HTTP `status`,
+  and RFC 6750 challenge/response behavior. Mapped refusals attach `reason`
+  from `:missing`, `:malformed`, `:expired`, `:audience_mismatch`,
+  `:issuer_mismatch`, `:revoked`, `:signature_invalid`, or
+  `:insufficient_scope`. Sanitized `client_id` and `token_age_seconds` are
+  attached only when cryptographic signature verification succeeded and a later
+  claim, revocation, or scope check failed. Token contents, secrets, arbitrary
+  claims, raw exceptions, and stack traces are never emitted, and `client_id`
+  and `token_age_seconds` are reserved against host `:telemetry_metadata`.
+
 ## [3.13.0] - 2026-12-04
 
 ### Added

@@ -17,6 +17,19 @@ defmodule AttestoMCP.Server.Telemetry do
   covers credential verification, assign canonicalization, and the principal
   binding; mount authorization and route scopes keep their own events.
 
+  The `[:attesto_mcp_server, :auth, :refusal]` event reports HTTP resource-server
+  refusals with `%{count: 1}` and metadata carrying `:category`
+  (`:invalid_credentials`, `:insufficient_scope`, or `:mount_policy`) and
+  `:transport` (`:http`). When the refusal maps to the bounded diagnostic set,
+  `:reason` is one of `:missing`, `:malformed`, `:expired`,
+  `:audience_mismatch`, `:issuer_mismatch`, `:revoked`, `:signature_invalid`,
+  or `:insufficient_scope`. `:client_id` and `:token_age_seconds` are attached
+  only when cryptographic signature verification succeeded and a later claim,
+  revocation, or scope check failed, and only when the verified token supplies
+  a safe single-line `client_id` (at most 256 bytes) or a valid non-negative
+  `iat`. Token contents, secrets, arbitrary claims, raw exceptions, and stack
+  traces are never attached. Do not use `:client_id` as a metric label.
+
   The `[:attesto_mcp_server, :auth, :policy_failure]` event reports an invalid
   revocation result, a caught host-policy callback failure, or an HTTP verifier
   failure without including the callback reason, token claims, or principal.
@@ -71,11 +84,13 @@ defmodule AttestoMCP.Server.Telemetry do
   the per-call `report` map first, then the configured `extra_args`.
   """
 
+  alias AttestoMCP.Server.AuthRefusal
+
   @prefix [:attesto_mcp_server]
   @allowed_metadata ~w(
     version protocol_version method transport status outcome duration count
     correlation_id category reason error kind source server primitive_type
-    primitive_identity binding exception
+    primitive_identity binding exception client_id token_age_seconds
   )a
   @reserved_metadata MapSet.new(@allowed_metadata ++ [:telemetry_metadata])
   @max_trusted_entries 16
@@ -230,7 +245,10 @@ defmodule AttestoMCP.Server.Telemetry do
       metadata
       |> Map.take(@allowed_metadata)
       |> Enum.reduce(%{}, fn {key, value}, acc ->
-        Map.put(acc, key, safe_field(key, value))
+        case safe_entry(key, value) do
+          {:ok, safe_value} -> Map.put(acc, key, safe_value)
+          :drop -> acc
+        end
       end)
 
     Map.merge(trusted_metadata(Map.get(metadata, :telemetry_metadata)), safe)
@@ -238,13 +256,32 @@ defmodule AttestoMCP.Server.Telemetry do
 
   defp safe_metadata(_), do: %{}
 
+  defp safe_entry(:reason, value)
+       when is_atom(value) and not is_boolean(value) and not is_nil(value),
+       do: {:ok, value}
+
+  defp safe_entry(:reason, _value), do: :drop
+
+  defp safe_entry(:client_id, value) do
+    case AuthRefusal.sanitize_client_id(value) do
+      {:ok, client_id} -> {:ok, client_id}
+      :error -> :drop
+    end
+  end
+
+  defp safe_entry(:token_age_seconds, value) when is_integer(value) and value >= 0,
+    do: {:ok, value}
+
+  defp safe_entry(:token_age_seconds, _value), do: :drop
+
+  defp safe_entry(key, value), do: {:ok, safe_field(key, value)}
+
   defp safe_field(:correlation_id, value) when is_binary(value) do
     :crypto.hash(:sha256, value)
     |> Base.encode16(case: :lower)
     |> binary_part(0, 16)
   end
 
-  defp safe_field(:reason, value) when is_atom(value), do: value
   defp safe_field(:category, value) when is_atom(value), do: value
   defp safe_field(:error, value) when is_atom(value), do: value
   defp safe_field(:exception, value) when is_atom(value), do: value
