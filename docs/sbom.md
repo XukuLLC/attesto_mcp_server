@@ -1,20 +1,26 @@
 # Production dependency inventory
 
-## 3.12.0 dependency changes
+## 3.15.0 declared dependency floors
 
-The 3.12.0 lock update changed these two entries.
+The 3.15.0 package declares these security and interoperability floors. A
+release SBOM must be generated from the dependency graph resolved for that
+build; the repository lock may still name the last public releases while the
+coordinated candidates are under review.
 
-| Component | Resolved version | License policy | Production path |
+| Component | Declared range | License policy | Production path |
 |---|---:|---|---|
-| jsv | 0.28.0 | Apache-2.0 | direct |
-| idna | 8.0.0 | MIT | direct; jsv |
+| attesto | `>= 2.37.0 and < 3.0.0` | MIT | direct; attesto_mcp |
+| attesto_mcp | `>= 2.14.0 and < 3.0.0` | MIT | direct |
+| jsv | `~> 0.28.0` | Apache-2.0 | direct |
+| idna | `~> 8.0` | MIT | direct; jsv |
+| ecto | `>= 3.14.3 and < 4.0.0` | Apache-2.0 | optional direct |
 
 ## Historical production dependency inventory (2.3.0 evidence)
 
 This section is frozen evidence for the 2.3.0 release. It is not the current
-2.7.0 dependency inventory or an evergreen SBOM. The declared ranges in
+3.15.0 dependency inventory or an evergreen SBOM. The declared ranges in
 `mix.exs`, the release package metadata, and the consumer's resolved dependency
-graph are authoritative for 2.7.0.
+graph are authoritative for 3.15.0.
 
 This inventory records the public-Hex resolution observed locally on 2026-10-03,
 before the coordinated releases, using `mix deps.get` and
@@ -77,8 +83,9 @@ canonical-request, certificate, access-token revocation, and principal-loading
 policies remain host-owned. The explicit-callback installer path does not add
 either dependency.
 
-Ecto is a declared optional Apache-2.0-licensed dependency (`~> 3.10`; 3.14.2
-in the observed development resolution) used only when a host selects the
+Ecto is a declared optional Apache-2.0-licensed dependency
+(`>= 3.14.3 and < 4.0.0`; 3.14.3 in the observed development resolution) used
+only when a host selects the
 bundled PostgreSQL session store. Its optional graph adds the Apache-2.0-
 licensed Decimal 3.1.1 package and reuses Jason and Telemetry. SQL execution
 and the PostgreSQL driver remain supplied by the host's existing Repo; this
@@ -91,5 +98,5 @@ passed on Elixir 1.18.3/OTP 27.3 and Elixir 1.20.4/OTP 29.1.1. CI independently
 declares strict lanes for Elixir 1.18.3/OTP 27.3 and Elixir 1.20.4/OTP 29.0.5.
 License and version claims above are tied to this resolution date. Dependency
 constraints have changed since 2.3.0, so this evidence must not be used as a
-current 2.7.0 inventory. Release and deployment tooling should generate an SBOM
+current 3.15.0 inventory. Release and deployment tooling should generate an SBOM
 from the dependency graph resolved for that build.

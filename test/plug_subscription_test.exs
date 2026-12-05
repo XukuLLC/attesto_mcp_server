@@ -498,7 +498,7 @@ defmodule AttestoMCP.Server.PlugSubscriptionTest do
     {:ok, server} = Server.start_link([])
     config = AttestoMCP.Test.Factory.config()
     parent = self()
-    cert = AttestoMCP.Test.Factory.self_signed_cert_der()
+    cert = AttestoMCP.Server.TestCert.self_signed_cert_der()
     {:ok, thumbprint} = Attesto.MTLS.compute_thumbprint(cert)
 
     token =
@@ -836,7 +836,7 @@ defmodule AttestoMCP.Server.PlugSubscriptionTest do
     {:ok, server} = Server.start_link([])
     config = AttestoMCP.Test.Factory.config()
     parent = self()
-    cert = AttestoMCP.Test.Factory.self_signed_cert_der()
+    cert = AttestoMCP.Server.TestCert.self_signed_cert_der()
     {:ok, thumbprint} = Attesto.MTLS.compute_thumbprint(cert)
 
     token =

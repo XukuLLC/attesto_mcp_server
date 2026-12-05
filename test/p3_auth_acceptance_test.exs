@@ -293,6 +293,99 @@ defmodule AttestoMCP.Server.P3AuthAcceptanceTest do
            }).status == 401
   end
 
+  test "a DPoP-only server mount consistently challenges missing and invalid credentials", %{
+    server: server,
+    config: config
+  } do
+    assert :ok = Server.register_tool(server, "dpop_only", %{handler: fn _, _ -> {:ok, "ok"} end})
+
+    plug =
+      plug(server, config,
+        replay_check: AttestoMCP.Test.DPoPReplay.callback(),
+        htu: fn _conn -> @resource end,
+        dpop_bound_access_tokens_required: true
+      )
+
+    token =
+      AttestoMCP.Test.Factory.access_token(config,
+        scopes: [AttestoMCP.Scopes.tools_call()]
+      )
+
+    requests = [
+      {nil, "authentication_required"},
+      {"not-a-token", "dpop_proof_required"},
+      {token, "dpop_proof_required"}
+    ]
+
+    for {credential, expected_description} <- requests do
+      response =
+        http_call(plug, credential, "tools/call", %{
+          "name" => "dpop_only",
+          "arguments" => %{}
+        })
+
+      assert response.status == 401
+
+      if expected_description == "authentication_required" do
+        assert Jason.decode!(response.resp_body)["error"] == "invalid_token"
+      else
+        assert Jason.decode!(response.resp_body)["error_description"] == expected_description
+      end
+
+      assert ["DPoP " <> challenge] = get_resp_header(response, "www-authenticate")
+      assert challenge =~ ~s(algs=")
+      assert challenge =~ "ES256"
+    end
+  end
+
+  test "a DPoP-only scope refusal uses an algorithm-bearing DPoP challenge", %{
+    server: server,
+    config: config
+  } do
+    assert :ok =
+             Server.register_tool(server, "dpop_admin", %{
+               handler: fn _, _ -> {:ok, "unreachable"} end
+             })
+
+    plug =
+      Server.Plug.init(
+        server: server,
+        path: "/mcp",
+        scope_map: %{"tools/call" => ["mcp:admin"]},
+        auth: [
+          config: config,
+          resource: @resource,
+          replay_check: AttestoMCP.Test.DPoPReplay.callback(),
+          htu: fn _conn -> @resource end,
+          dpop_bound_access_tokens_required: true
+        ]
+      )
+
+    jwk = floor_compatible_dpop_jwk()
+    {_unused, jkt} = AttestoMCP.Test.Factory.dpop_proof("placeholder", jwk: jwk)
+
+    token =
+      AttestoMCP.Test.Factory.access_token(config,
+        scopes: [AttestoMCP.Scopes.tools_call()],
+        dpop_jkt: jkt
+      )
+
+    {proof, ^jkt} = AttestoMCP.Test.Factory.dpop_proof(token, jwk: jwk, htu: @resource)
+
+    response =
+      http_call(plug, {:dpop, token, proof}, "tools/call", %{
+        "name" => "dpop_admin",
+        "arguments" => %{}
+      })
+
+    assert response.status == 403
+    assert ["DPoP " <> challenge] = get_resp_header(response, "www-authenticate")
+    assert challenge =~ ~s(error="insufficient_scope")
+    assert challenge =~ ~s(scope="mcp:admin")
+    assert challenge =~ ~s(algs=")
+    assert challenge =~ "ES256"
+  end
+
   @tag :t21
   test "DPoP nonce and mTLS bindings use the approved Attesto callbacks", %{
     server: server,
@@ -335,7 +428,9 @@ defmodule AttestoMCP.Server.P3AuthAcceptanceTest do
     assert [nonce_challenge] = get_resp_header(nonce_response, "www-authenticate")
     assert String.starts_with?(nonce_challenge, ~s(DPoP error="use_dpop_nonce"))
 
-    cert = AttestoMCP.Test.Factory.self_signed_cert_der()
+    cert = AttestoMCP.Server.TestCert.self_signed_cert_der()
+    decoded_cert = :public_key.pkix_decode_cert(cert, :otp)
+    assert {:SignatureAlgorithm, {1, 2, 840, 10045, 4, 3, 2}, _} = elem(decoded_cert, 2)
     {:ok, thumbprint} = Attesto.MTLS.compute_thumbprint(cert)
     mtls_plug = plug(server, config, cert_der: fn _ -> cert end)
 
@@ -349,7 +444,9 @@ defmodule AttestoMCP.Server.P3AuthAcceptanceTest do
              200
 
     mismatch_plug =
-      plug(server, config, cert_der: fn _ -> AttestoMCP.Test.Factory.self_signed_cert_der() end)
+      plug(server, config,
+        cert_der: fn _ -> AttestoMCP.Server.TestCert.self_signed_cert_der() end
+      )
 
     assert http_call(mismatch_plug, mtls_token, "tools/call", %{
              "name" => "bound",

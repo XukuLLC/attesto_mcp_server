@@ -125,16 +125,17 @@ defmodule AttestoMCP.Server.ExtensionsAppsSkillsTest do
 
   test "MCP Skill registration publishes a verified manifest and readable resources" do
     {:ok, server} = API.start_link([])
-    uri = "skill://enaia-workflows/SKILL.md"
+    uri = "skill://example-workflows/SKILL.md"
 
     assert :ok =
              API.register_skill(server, uri, %{
                frontmatter: %{
-                 name: "enaia-workflows",
-                 description: "Use Enaia tools for commercial real estate workflows",
-                 metadata: %{owner: "enaia"}
+                 name: "example-workflows",
+                 description: "Use example tools for project workflows",
+                 metadata: %{owner: "example"}
                },
-               body: "\n# Enaia workflows\n\nRead `references/TOOLS.md` when selecting a tool.\n",
+               body:
+                 "\n# Example workflows\n\nRead `references/TOOLS.md` when selecting a tool.\n",
                files: %{
                  "references/TOOLS.md" => "# Tools\n\nPrefer read-only tools before writes.\n"
                }
@@ -154,8 +155,8 @@ defmodule AttestoMCP.Server.ExtensionsAppsSkillsTest do
                  %{
                    "uri" => ^uri,
                    "frontmatter" => %{
-                     "name" => "enaia-workflows",
-                     "metadata" => %{"owner" => "enaia"}
+                     "name" => "example-workflows",
+                     "metadata" => %{"owner" => "example"}
                    },
                    "resources" => resources
                  }
@@ -183,9 +184,9 @@ defmodule AttestoMCP.Server.ExtensionsAppsSkillsTest do
     assert "sha256:" <> Base.encode16(:crypto.hash(:sha256, skill_md), case: :lower) ==
              top["digest"]
 
-    assert skill_md =~ "# Enaia workflows"
+    assert skill_md =~ "# Example workflows"
 
-    supporting_uri = "skill://enaia-workflows/references/TOOLS.md"
+    supporting_uri = "skill://example-workflows/references/TOOLS.md"
 
     assert %{"result" => %{"contents" => [%{"text" => "# Tools" <> _}]}} =
              request(server, "resources/read", %{"uri" => supporting_uri}, capabilities)
@@ -336,7 +337,595 @@ defmodule AttestoMCP.Server.ExtensionsAppsSkillsTest do
                  future: %{{:not, :a_key} => "value"}
                }
              })
+
+    assert {:error, :invalid_skill_frontmatter} =
+             API.skill_registrations("skill://safe/SKILL.md", %{
+               frontmatter: %{
+                 name: "safe",
+                 description: "Use the safe workflow",
+                 metadata: %{"bad" => <<0xFF, 0xFE>>}
+               }
+             })
   end
+
+  test "register_skill emits Agent Skills block-style YAML frontmatter compatible with reference parser semantics" do
+    {:ok, server} = API.start_link([])
+    uri = "skill://hostile-yaml/SKILL.md"
+
+    frontmatter = %{
+      "name" => "hostile-yaml",
+      "description" => "Handle: colons, #comments, \"quotes\", 'apostrophes', and --- delimiters",
+      "license" => "Apache-2.0",
+      "compatibility" => "Line one\nLine two\n\nParagraph two",
+      "allowed-tools" => "Bash(jq:*) Bash(git:*)",
+      "metadata" => %{
+        "author" => "operations-team",
+        "version" => "1.0",
+        "boolean_like" => "true",
+        "null_like" => "null",
+        "yes_like" => "yes",
+        "date_like" => "2026-12-05",
+        "trailing_dot_number" => "1.",
+        "trailing_dot_exponent" => "1.e+5",
+        "equals_indicator" => "=",
+        "merge_indicator" => "<<",
+        "empty" => "",
+        "whitespace" => "  padded  ",
+        "dash_start" => "- item",
+        "flow_chars" => "{a: [1, 2]}",
+        "anchor_tag" => "&anchor *alias !tag",
+        "backslash" => "C:\\temp\\path",
+        "delimiter_attack" => "before\n---\nname: spoofed\n----\nafter",
+        "control_chars" => "crlf\r\ntab\tnul\u0000lsep\u2028psep\u2029",
+        "multiline_trailing" => "first line\nsecond line\n",
+        "multiline_indented" => "  indented first\nsecond line",
+        "multiline_double_nl" => "ends with two\n\n",
+        "key: with colon" => "colon-value",
+        "key\nnewline" => "newline-key-value",
+        "---" => "triple-dash-key",
+        "true" => "reserved-key",
+        "1.0" => "numeric-key",
+        "#hash" => "hash-key"
+      },
+      "x-extra" => %{
+        "flag" => true,
+        "count" => 42,
+        "ratio" => 1.5,
+        "nothing" => nil,
+        "tags" => [
+          "plain",
+          "needs: quote",
+          "multi\nline",
+          "  leading\nline"
+        ],
+        "steps" => [
+          %{"action" => "inspect", "note" => "check --- safely"},
+          %{"action" => "report", "nested" => %{"ok" => true}}
+        ],
+        "matrix" => [["a", "b"], ["c: d"]]
+      }
+    }
+
+    body = "\n# Hostile YAML\n\n---\n\nHorizontal rule inside body.\n"
+
+    assert :ok =
+             API.register_skill(server, uri, %{
+               frontmatter: frontmatter,
+               body: body
+             })
+
+    capabilities = %{"extensions" => %{@skills_extension => %{}}}
+
+    assert %{"result" => %{"skill" => %{"resources" => [manifest]}}} =
+             request(server, "skills/get", %{"uri" => uri}, capabilities)
+
+    assert %{"result" => %{"contents" => [%{"text" => skill_md}]}} =
+             request(server, "resources/read", %{"uri" => uri}, capabilities)
+
+    assert byte_size(skill_md) == manifest["size"]
+
+    assert "sha256:" <> Base.encode16(:crypto.hash(:sha256, skill_md), case: :lower) ==
+             manifest["digest"]
+
+    # Must be block-style YAML, never one-line JSON.
+    refute String.starts_with?(skill_md, "---\n{")
+    assert String.starts_with?(skill_md, "---\nname: hostile-yaml\n")
+
+    # Reference parser split semantics: `skills-ref` splits on literal "---" at most twice.
+    assert [_, raw_frontmatter, raw_body] = String.split(skill_md, "---", parts: 3)
+    refute String.contains?(raw_frontmatter, "---")
+    assert String.trim(raw_body) == String.trim(body)
+
+    # Strict block-style YAML parse matching skills-ref / strictyaml semantics.
+    {parsed, parsed_body} = parse_reference_frontmatter!(skill_md)
+    assert parsed_body == String.trim(body)
+
+    assert parsed["name"] == frontmatter["name"]
+    assert parsed["description"] == frontmatter["description"]
+    assert parsed["license"] == frontmatter["license"]
+    assert parsed["compatibility"] == frontmatter["compatibility"]
+    assert parsed["allowed-tools"] == frontmatter["allowed-tools"]
+    assert parsed["metadata"] == frontmatter["metadata"]
+    assert parsed["x-extra"]["flag"] == "true"
+    assert parsed["x-extra"]["count"] == "42"
+    assert parsed["x-extra"]["ratio"] == "1.5"
+    assert parsed["x-extra"]["nothing"] == "null"
+    assert parsed["x-extra"]["tags"] == frontmatter["x-extra"]["tags"]
+
+    assert parsed["x-extra"]["steps"] == [
+             %{"action" => "inspect", "note" => "check --- safely"},
+             %{"action" => "report", "nested" => %{"ok" => "true"}}
+           ]
+
+    assert parsed["x-extra"]["matrix"] == frontmatter["x-extra"]["matrix"]
+  end
+
+  test "register_skill rejects empty collections rather than emitting them as null" do
+    for {field, value} <- [{"metadata", %{}}, {"x-tags", []}] do
+      assert {:error, :invalid_skill_frontmatter} =
+               API.skill_registrations("skill://empty-meta/SKILL.md", %{
+                 frontmatter: %{
+                   "name" => "empty-meta",
+                   "description" => "Skill with an empty collection",
+                   field => value
+                 },
+                 body: "\n# Body\n"
+               })
+    end
+
+    assert {:error, :invalid_skill_frontmatter} =
+             API.skill_registrations("skill://nested-empty/SKILL.md", %{
+               frontmatter: %{
+                 "name" => "nested-empty",
+                 "description" => "Skill with a nested empty collection",
+                 "x-extra" => %{"items" => [%{}]}
+               },
+               body: "\n# Body\n"
+             })
+  end
+
+  @tag :yaml_interop
+  test "generated frontmatter round-trips through a real YAML parser" do
+    python = System.find_executable("python3") || System.find_executable("python")
+    required? = System.get_env("ATTESTO_REQUIRE_YAML_INTEROP") in ["1", "true"]
+
+    parser_available? =
+      is_binary(python) and
+        match?({_output, 0}, System.cmd(python, ["-c", "import yaml"], stderr_to_stdout: true))
+
+    if required? or parser_available? do
+      assert is_binary(python), "ATTESTO_REQUIRE_YAML_INTEROP requires Python"
+
+      {:ok, server} = API.start_link([])
+      uri = "skill://yaml-interop/SKILL.md"
+
+      frontmatter = %{
+        "name" => "yaml-interop",
+        "description" => "Round-trip through PyYAML",
+        "x-edge" => %{
+          "trailing-dot" => "1.",
+          "trailing-dot-exponent" => "1.e+5",
+          "trailing-dot-unsigned-exponent" => "1.e5",
+          "large-float" => 1.0e20,
+          "equals" => "=",
+          "merge" => "<<",
+          "multiline" => "one\ntwo",
+          "key: with colon" => "value"
+        }
+      }
+
+      assert :ok =
+               API.register_skill(server, uri, %{frontmatter: frontmatter, body: "\n# Body\n"})
+
+      capabilities = %{"extensions" => %{@skills_extension => %{}}}
+
+      assert %{"result" => %{"contents" => [%{"text" => skill_md}]}} =
+               request(server, "resources/read", %{"uri" => uri}, capabilities)
+
+      script = """
+      import base64, json, sys, yaml
+      content = base64.b64decode(sys.argv[1]).decode("utf-8")
+      frontmatter = content.split("---", 2)[1]
+      print(json.dumps(yaml.safe_load(frontmatter), sort_keys=True, separators=(",", ":")))
+      """
+
+      {encoded, status} =
+        System.cmd(python, ["-c", script, Base.encode64(skill_md)], stderr_to_stdout: true)
+
+      assert status == 0, encoded
+      assert Jason.decode!(encoded) == frontmatter
+    else
+      assert required? == false
+    end
+  end
+
+  test "skill frontmatter rejects structs, excessive depth, oversized keys, and YAML noncharacters" do
+    base = %{
+      "name" => "bounded-frontmatter",
+      "description" => "Exercise frontmatter bounds"
+    }
+
+    invalid_frontmatter = [
+      Map.put(base, "x-extra", URI.parse("https://example.test")),
+      Map.put(base, "x-extra", Enum.reduce(1..40, "leaf", &%{"level-#{&1}" => &2})),
+      Map.put(base, String.duplicate("k", 1_025), "value"),
+      Map.put(base, "x-extra", "before\uFFFEafter"),
+      Map.put(base, "x-extra", "before\uFFFFafter")
+    ]
+
+    for frontmatter <- invalid_frontmatter do
+      assert {:error, :invalid_skill_frontmatter} =
+               API.skill_registrations("skill://bounded-frontmatter/SKILL.md", %{
+                 frontmatter: frontmatter,
+                 body: "\n# Body\n"
+               })
+    end
+  end
+
+  test "direct invalid skill registration returns an error without terminating the server" do
+    {:ok, server} = API.start_link([])
+    uri = "skill://direct-invalid/SKILL.md"
+
+    assert {:error, _reason} =
+             API.register(server, :skill, uri, %{
+               identity: uri,
+               uri: uri,
+               frontmatter: URI.parse("https://example.test"),
+               resources: []
+             })
+
+    assert Process.alive?(server)
+    assert API.snapshot(server).skill == %{}
+  end
+
+  # Mirrors agentskills `skills_ref.parser.parse_frontmatter` (strictyaml):
+  # 1. Must start with "---" and split cleanly on "---" into 3 parts.
+  # 2. Disallows flow collections ({}, []), tags (!), anchors/aliases (&, *),
+  #    duplicate mapping keys, and inconsistent child mapping indentation.
+  # 3. Preserves all scalars as strings (strictyaml default schema).
+  defp parse_reference_frontmatter!(content) do
+    unless String.starts_with?(content, "---") do
+      flunk("SKILL.md must start with ---")
+    end
+
+    parts = String.split(content, "---", parts: 3)
+
+    unless length(parts) == 3 do
+      flunk("SKILL.md frontmatter not properly closed with ---")
+    end
+
+    [_, frontmatter_str, body] = parts
+
+    lines =
+      frontmatter_str
+      |> String.split("\n")
+      |> Enum.with_index(1)
+      |> Enum.reject(fn {line, _no} -> line == "" end)
+
+    {parsed, []} = parse_yaml_block_mapping!(lines, 0)
+    assert is_map(parsed)
+    {parsed, String.trim(body)}
+  end
+
+  defp parse_yaml_block_mapping!(lines, indent) do
+    {map, rest, _child_indent} = parse_yaml_mapping_entries!(lines, indent, %{}, nil)
+    {map, rest}
+  end
+
+  defp parse_yaml_mapping_entries!([], _indent, acc, child_indent), do: {acc, [], child_indent}
+
+  defp parse_yaml_mapping_entries!([{line, line_no} | rest] = all, indent, acc, child_indent) do
+    line_indent = leading_spaces(line)
+
+    cond do
+      line_indent < indent ->
+        {acc, all, child_indent}
+
+      line_indent > indent ->
+        flunk("inconsistent mapping indentation on line #{line_no}: #{inspect(line)}")
+
+      true ->
+        content = binary_part(line, indent, byte_size(line) - indent)
+        {key, after_colon} = split_yaml_mapping_entry!(content, line_no)
+
+        if Map.has_key?(acc, key) do
+          flunk("duplicate YAML mapping key #{inspect(key)} on line #{line_no}")
+        end
+
+        {value, next_rest, next_child_indent} =
+          parse_yaml_mapping_value!(after_colon, rest, indent, line_no, child_indent)
+
+        parse_yaml_mapping_entries!(
+          next_rest,
+          indent,
+          Map.put(acc, key, value),
+          next_child_indent
+        )
+    end
+  end
+
+  defp parse_yaml_mapping_value!("", rest, indent, _line_no, child_indent) do
+    case rest do
+      [{next_line, next_no} | _] ->
+        next_indent = leading_spaces(next_line)
+
+        if next_indent > indent do
+          trimmed = binary_part(next_line, next_indent, byte_size(next_line) - next_indent)
+
+          if trimmed == "-" or String.starts_with?(trimmed, "- ") do
+            {seq, after_seq} = parse_yaml_block_sequence!(rest, next_indent)
+            {seq, after_seq, child_indent}
+          else
+            if child_indent != nil and child_indent != next_indent do
+              flunk("inconsistent child mapping indentation on line #{next_no}")
+            end
+
+            {nested, after_nested} = parse_yaml_block_mapping!(rest, next_indent)
+            {nested, after_nested, next_indent}
+          end
+        else
+          {"", rest, child_indent}
+        end
+
+      [] ->
+        {"", [], child_indent}
+    end
+  end
+
+  defp parse_yaml_mapping_value!(raw_value, rest, indent, line_no, child_indent) do
+    case parse_block_literal_header(raw_value) do
+      {:ok, explicit_indent, chomp} ->
+        {value, after_block} = parse_yaml_block_literal!(rest, indent, explicit_indent, chomp)
+        {value, after_block, child_indent}
+
+      :error ->
+        {parse_yaml_inline_scalar!(raw_value, line_no), rest, child_indent}
+    end
+  end
+
+  defp parse_yaml_block_sequence!(lines, indent) do
+    parse_yaml_sequence_items!(lines, indent, [])
+  end
+
+  defp parse_yaml_sequence_items!([], _indent, acc), do: {Enum.reverse(acc), []}
+
+  defp parse_yaml_sequence_items!([{line, line_no} | rest] = all, indent, acc) do
+    line_indent = leading_spaces(line)
+
+    cond do
+      line_indent < indent ->
+        {Enum.reverse(acc), all}
+
+      line_indent > indent ->
+        flunk("inconsistent sequence indentation on line #{line_no}: #{inspect(line)}")
+
+      true ->
+        content = binary_part(line, indent, byte_size(line) - indent)
+
+        cond do
+          content == "-" ->
+            case rest do
+              [{next_line, _} | _] ->
+                next_indent = leading_spaces(next_line)
+
+                if next_indent > indent do
+                  next_trimmed =
+                    binary_part(next_line, next_indent, byte_size(next_line) - next_indent)
+
+                  if next_trimmed == "-" or String.starts_with?(next_trimmed, "- ") do
+                    {nested_seq, after_seq} = parse_yaml_block_sequence!(rest, next_indent)
+                    parse_yaml_sequence_items!(after_seq, indent, [nested_seq | acc])
+                  else
+                    {nested_map, after_map} = parse_yaml_block_mapping!(rest, next_indent)
+                    parse_yaml_sequence_items!(after_map, indent, [nested_map | acc])
+                  end
+                else
+                  parse_yaml_sequence_items!(rest, indent, ["" | acc])
+                end
+
+              [] ->
+                parse_yaml_sequence_items!([], indent, ["" | acc])
+            end
+
+          String.starts_with?(content, "- ") ->
+            item_str = binary_part(content, 2, byte_size(content) - 2)
+            item_indent = indent + 2
+
+            cond do
+              match?({:ok, _, _}, parse_block_literal_header(item_str)) ->
+                {:ok, explicit_indent, chomp} = parse_block_literal_header(item_str)
+
+                {value, after_block} =
+                  parse_yaml_block_literal!(rest, indent, explicit_indent, chomp)
+
+                parse_yaml_sequence_items!(after_block, indent, [value | acc])
+
+              inline_mapping_entry?(item_str) ->
+                virtual_first = {String.duplicate(" ", item_indent) <> item_str, line_no}
+
+                {nested_map, after_map} =
+                  parse_yaml_block_mapping!([virtual_first | rest], item_indent)
+
+                parse_yaml_sequence_items!(after_map, indent, [nested_map | acc])
+
+              true ->
+                value = parse_yaml_inline_scalar!(item_str, line_no)
+                parse_yaml_sequence_items!(rest, indent, [value | acc])
+            end
+
+          true ->
+            flunk("expected sequence item on line #{line_no}: #{inspect(line)}")
+        end
+    end
+  end
+
+  defp parse_block_literal_header(raw) do
+    case Regex.run(~r/\A\|([1-9])?([-+])?\z/, raw) do
+      [_full] -> {:ok, nil, :clip}
+      [_full, "", "-"] -> {:ok, nil, :strip}
+      [_full, "", "+"] -> {:ok, nil, :keep}
+      [_full, digits] -> {:ok, String.to_integer(digits), :clip}
+      [_full, digits, "-"] -> {:ok, String.to_integer(digits), :strip}
+      [_full, digits, "+"] -> {:ok, String.to_integer(digits), :keep}
+      _ -> :error
+    end
+  end
+
+  defp parse_yaml_block_literal!(rest, parent_indent, explicit_indent, chomp) do
+    # Reconstruct blank lines using line-number gaps from the original split.
+    {block_lines, remaining, content_indent} =
+      collect_block_literal_lines(rest, parent_indent, explicit_indent, nil, nil, [])
+
+    text =
+      block_lines
+      |> Enum.reverse()
+      |> Enum.map_join("\n", fn
+        "" -> ""
+        line -> binary_part(line, content_indent, byte_size(line) - content_indent)
+      end)
+
+    final =
+      case chomp do
+        :strip -> text
+        :clip -> text <> "\n"
+        :keep -> text <> "\n"
+      end
+
+    {final, remaining}
+  end
+
+  defp collect_block_literal_lines([], _parent_indent, _explicit, content_indent, _prev_no, acc) do
+    {acc, [], content_indent || 0}
+  end
+
+  defp collect_block_literal_lines(
+         [{line, line_no} | rest] = all,
+         parent_indent,
+         explicit_indent,
+         content_indent,
+         prev_no,
+         acc
+       ) do
+    line_indent = leading_spaces(line)
+
+    effective_indent =
+      cond do
+        content_indent != nil -> content_indent
+        explicit_indent != nil -> parent_indent + explicit_indent
+        line_indent > parent_indent -> line_indent
+        true -> nil
+      end
+
+    if effective_indent != nil and line_indent >= effective_indent do
+      blank_gap =
+        if prev_no != nil and line_no > prev_no + 1 do
+          List.duplicate("", line_no - prev_no - 1)
+        else
+          []
+        end
+
+      collect_block_literal_lines(
+        rest,
+        parent_indent,
+        explicit_indent,
+        effective_indent,
+        line_no,
+        [line | blank_gap ++ acc]
+      )
+    else
+      {acc, all, effective_indent || 0}
+    end
+  end
+
+  defp inline_mapping_entry?(str) do
+    if String.starts_with?(str, "\"") do
+      case parse_double_quoted_prefix(str) do
+        {:ok, _key, ":" <> rest} -> rest == "" or String.starts_with?(rest, " ")
+        _ -> false
+      end
+    else
+      case String.split(str, ":", parts: 2) do
+        [key, rest] when key != "" -> rest == "" or String.starts_with?(rest, " ")
+        _ -> false
+      end
+    end
+  end
+
+  defp split_yaml_mapping_entry!(content, line_no) do
+    if String.starts_with?(content, "\"") do
+      case parse_double_quoted_prefix(content) do
+        {:ok, key, ":"} -> {key, ""}
+        {:ok, key, ": " <> value} -> {key, value}
+        _ -> flunk("malformed quoted mapping key on line #{line_no}: #{inspect(content)}")
+      end
+    else
+      case String.split(content, ":", parts: 2) do
+        [key, ""] ->
+          assert_no_strictyaml_forbidden_plain!(key, line_no)
+          {key, ""}
+
+        [key, " " <> value] ->
+          assert_no_strictyaml_forbidden_plain!(key, line_no)
+          {key, value}
+
+        _ ->
+          flunk("malformed mapping entry on line #{line_no}: #{inspect(content)}")
+      end
+    end
+  end
+
+  defp parse_yaml_inline_scalar!(raw, line_no) do
+    cond do
+      String.starts_with?(raw, "\"") ->
+        case parse_double_quoted_prefix(raw) do
+          {:ok, value, ""} -> value
+          _ -> flunk("malformed double-quoted scalar on line #{line_no}: #{inspect(raw)}")
+        end
+
+      String.starts_with?(raw, ["{", "[", "!", "&", "*"]) ->
+        flunk("disallowed strictyaml token on line #{line_no}: #{inspect(raw)}")
+
+      true ->
+        assert_no_strictyaml_forbidden_plain!(raw, line_no)
+        raw
+    end
+  end
+
+  defp assert_no_strictyaml_forbidden_plain!(raw, line_no) do
+    if String.contains?(raw, [": ", " #"]) or String.ends_with?(raw, ":") do
+      flunk("ambiguous plain scalar on line #{line_no}: #{inspect(raw)}")
+    end
+  end
+
+  defp parse_double_quoted_prefix("\"" <> rest), do: decode_yaml_dq(rest, [])
+  defp parse_double_quoted_prefix(_), do: :error
+
+  defp decode_yaml_dq("", _acc), do: :error
+
+  defp decode_yaml_dq("\"" <> rest, acc),
+    do: {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
+
+  defp decode_yaml_dq("\\\\" <> rest, acc), do: decode_yaml_dq(rest, ["\\" | acc])
+  defp decode_yaml_dq("\\\"" <> rest, acc), do: decode_yaml_dq(rest, ["\"" | acc])
+  defp decode_yaml_dq("\\n" <> rest, acc), do: decode_yaml_dq(rest, ["\n" | acc])
+  defp decode_yaml_dq("\\r" <> rest, acc), do: decode_yaml_dq(rest, ["\r" | acc])
+  defp decode_yaml_dq("\\t" <> rest, acc), do: decode_yaml_dq(rest, ["\t" | acc])
+  defp decode_yaml_dq("\\b" <> rest, acc), do: decode_yaml_dq(rest, ["\b" | acc])
+  defp decode_yaml_dq("\\f" <> rest, acc), do: decode_yaml_dq(rest, ["\f" | acc])
+
+  defp decode_yaml_dq(<<"\\u", hex::binary-size(4), rest::binary>>, acc) do
+    case Integer.parse(hex, 16) do
+      {cp, ""} -> decode_yaml_dq(rest, [<<cp::utf8>> | acc])
+      _ -> :error
+    end
+  end
+
+  defp decode_yaml_dq("\\" <> _rest, _acc), do: :error
+
+  defp decode_yaml_dq(<<cp::utf8, rest::binary>>, acc),
+    do: decode_yaml_dq(rest, [<<cp::utf8>> | acc])
+
+  defp leading_spaces(line), do: byte_size(line) - byte_size(String.trim_leading(line, " "))
 
   defp request(server, method, params, client_capabilities) do
     params =
