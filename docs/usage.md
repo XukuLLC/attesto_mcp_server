@@ -2313,7 +2313,10 @@ it otherwise identifies the failing boundary through a safe
 kind; it never includes the callback reason, token claims, or principal.
 Both `auth/refusal` and `auth/policy_failure` retain the mount's trusted
 `telemetry_metadata`, so a stable mount label can attribute failures in a host
-that serves more than one MCP endpoint.
+that serves more than one MCP endpoint. Principal-policy failures and
+`auth/principal_unavailable` events emitted inside the automatic AttestoPhoenix
+adapter inherit the same metadata from the authentication span; router auth
+configuration does not need a second copy of the mount label.
 
 `session_store/failure` identifies the failed operation only through its bounded
 `source` atom. The outcome is `unavailable`, or `corrupt_discarded` when the

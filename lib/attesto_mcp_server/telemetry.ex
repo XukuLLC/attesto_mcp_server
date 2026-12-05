@@ -45,7 +45,8 @@ defmodule AttestoMCP.Server.Telemetry do
   Throws and exits retain their existing metadata. Transient storage exceptions
   instead emit `[:attesto_mcp_server, :auth, :principal_unavailable]` with
   `%{count: 1}` and metadata `%{category: :principal_policy, error: :exception,
-  exception: module}`. No exception messages or reason terms are emitted.
+  exception: module}`. Both events inherit the authentication span's trusted
+  `telemetry_metadata`. No exception messages or reason terms are emitted.
 
   The `[:attesto_mcp_server, :session_store, :failure]` event reports a
   session-store operation that failed or a corrupt persisted row discarded by
@@ -94,6 +95,7 @@ defmodule AttestoMCP.Server.Telemetry do
   alias AttestoMCP.Server.AuthRefusal
 
   @prefix [:attesto_mcp_server]
+  @trusted_metadata_process_key {__MODULE__, :trusted_metadata}
   @allowed_metadata ~w(
     version protocol_version method transport status outcome duration count
     correlation_id category reason error kind source server primitive_type
@@ -141,6 +143,26 @@ defmodule AttestoMCP.Server.Telemetry do
   @doc "Emits start/stop (or exception) events around a callback."
   @spec span(atom() | [atom()], map(), (-> {term(), map()}), keyword()) :: term()
   def span(event, metadata, fun, opts \\ []) do
+    with_trusted_metadata(Map.get(metadata, :telemetry_metadata), fn ->
+      do_span(event, metadata, fun, opts)
+    end)
+  end
+
+  @doc false
+  @spec with_trusted_metadata(map() | nil, (-> result)) :: result when result: var
+  def with_trusted_metadata(metadata, fun) when is_function(fun, 0) do
+    inherited = current_trusted_metadata()
+    scoped = Map.merge(inherited, trusted_metadata(metadata))
+    previous = Process.put(@trusted_metadata_process_key, scoped)
+
+    try do
+      fun.()
+    after
+      restore_trusted_metadata(previous)
+    end
+  end
+
+  defp do_span(event, metadata, fun, opts) do
     event = List.wrap(event)
     started = System.monotonic_time()
     execute(event ++ [:start], %{system_time: System.system_time()}, metadata)
@@ -258,7 +280,11 @@ defmodule AttestoMCP.Server.Telemetry do
         end
       end)
 
-    Map.merge(trusted_metadata(Map.get(metadata, :telemetry_metadata)), safe)
+    trusted =
+      current_trusted_metadata()
+      |> Map.merge(trusted_metadata(Map.get(metadata, :telemetry_metadata)))
+
+    Map.merge(trusted, safe)
   end
 
   defp safe_metadata(_), do: %{}
@@ -334,6 +360,17 @@ defmodule AttestoMCP.Server.Telemetry do
   end
 
   defp trusted_metadata(_metadata), do: %{}
+
+  defp current_trusted_metadata do
+    @trusted_metadata_process_key
+    |> Process.get()
+    |> trusted_metadata()
+  end
+
+  defp restore_trusted_metadata(nil), do: Process.delete(@trusted_metadata_process_key)
+
+  defp restore_trusted_metadata(previous),
+    do: Process.put(@trusted_metadata_process_key, previous)
 
   defp valid_trusted_key?(key) when is_atom(key),
     do: byte_size(Atom.to_string(key)) in 1..@max_trusted_key_bytes
