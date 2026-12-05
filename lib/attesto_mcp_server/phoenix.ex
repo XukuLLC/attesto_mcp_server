@@ -79,7 +79,9 @@ defmodule AttestoMCP.Server.Phoenix do
   `%{count: 1}` and `%{category: :principal_policy, error: :exception,
   exception: module}`. Other exceptions still fail closed with 401 and add
   only `exception: module` to the `:policy_failure` event. Throws and exits
-  retain their existing failure metadata. No exception message is emitted.
+  retain their existing failure metadata. When the callback runs through the
+  server Plug, both events inherit that mount's trusted `telemetry_metadata`.
+  No exception message is emitted.
 
   The canonical-URL callback is returned as `:htu`, so it decides the DPoP
   target URI a proof must sign ahead of the mount's `base_url`/`origin`. It

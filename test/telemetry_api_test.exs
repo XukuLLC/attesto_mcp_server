@@ -65,6 +65,40 @@ defmodule AttestoMCP.Server.TelemetryAPITest do
     assert is_integer(duration) and duration >= 0
   end
 
+  test "span metadata reaches nested events and is restored afterward" do
+    nested = [:attesto_mcp_server, :telemetry_nested]
+    nested_id = {__MODULE__, :nested, make_ref()}
+
+    :ok = :telemetry.attach(nested_id, nested, &__MODULE__.telemetry_handler/4, self())
+    on_exit(fn -> :telemetry.detach(nested_id) end)
+
+    assert :done =
+             Telemetry.span(
+               :telemetry_outer,
+               %{telemetry_metadata: %{mount: "primary"}},
+               fn ->
+                 Telemetry.execute(:telemetry_nested, %{count: 1}, %{outcome: :ok})
+                 {:done, %{outcome: :ok}}
+               end
+             )
+
+    assert_receive {:span, ^nested, %{count: 1}, %{mount: "primary", outcome: :ok}}
+
+    Telemetry.execute(:telemetry_nested, %{count: 1}, %{outcome: :outside})
+    assert_receive {:span, ^nested, %{count: 1}, %{outcome: :outside}}
+
+    assert_raise RuntimeError, "private failure", fn ->
+      Telemetry.span(
+        :telemetry_outer,
+        %{telemetry_metadata: %{mount: "failing"}},
+        fn -> raise "private failure" end
+      )
+    end
+
+    Telemetry.execute(:telemetry_nested, %{count: 1}, %{outcome: :after_exception})
+    assert_receive {:span, ^nested, %{count: 1}, %{outcome: :after_exception}}
+  end
+
   def telemetry_handler(event, measurements, metadata, pid) do
     case event do
       [:attesto_mcp_server, :telemetry_test] -> send(pid, {:telemetry, measurements, metadata})

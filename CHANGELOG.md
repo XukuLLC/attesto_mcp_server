@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.14.2] - 2026-12-04
+
+### Fixed
+
+- Principal-policy events emitted by the automatic AttestoPhoenix adapter now
+  inherit the authentication span's trusted `telemetry_metadata`. Both
+  `auth/policy_failure` and `auth/principal_unavailable` can therefore be
+  attributed to the correct mount without duplicating labels in router auth
+  configuration. The scoped metadata is restored after authentication and
+  cannot leak into later events handled by the same process.
+
 ## [3.14.1] - 2026-12-04
 
 ### Fixed

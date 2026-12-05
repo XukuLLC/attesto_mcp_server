@@ -14,6 +14,7 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
   @refusal_event [:attesto_mcp_server, :auth, :refusal]
   @auth_stop_event [:attesto_mcp_server, :auth, :authenticate, :stop]
   @policy_failure_event [:attesto_mcp_server, :auth, :policy_failure]
+  @principal_unavailable_event [:attesto_mcp_server, :auth, :principal_unavailable]
   @allowed_refusal_keys MapSet.new([
                           :category,
                           :transport,
@@ -53,7 +54,12 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
     :ok =
       :telemetry.attach_many(
         handler_id,
-        [@refusal_event, @auth_stop_event, @policy_failure_event],
+        [
+          @refusal_event,
+          @auth_stop_event,
+          @policy_failure_event,
+          @principal_unavailable_event
+        ],
         &__MODULE__.handle_event/4,
         self()
       )
@@ -543,7 +549,7 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
       assert_no_leaks(metadata, [token, "revoked-secret", "usr_sensitive_subject"])
     end
 
-    test "Phoenix protected_resource_options revocation emits :revoked with verified attribution",
+    test "Phoenix protected_resource_options retains attribution on all principal-policy events",
          %{
            server: server,
            config: config
@@ -586,7 +592,13 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
       Module.create(
         AttestoPhoenix.ProtectedResource,
         quote do
-          def access_token_revoked?(_, _), do: true
+          def access_token_revoked?(_, _) do
+            case Process.get(:diag_test_revocation, :revoked) do
+              :revoked -> true
+              :invalid -> :invalid
+              {:raise, exception} -> raise exception
+            end
+          end
         end,
         Macro.Env.location(__ENV__)
       )
@@ -602,10 +614,14 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
       now = System.os_time(:second)
       token = mint_token(config, client_id: "client-phoenix-revoked", now: now - 80)
 
-      phoenix_auth =
-        AttestoMCP.Server.Phoenix.protected_resource_options(:diag_app) ++ [resource: @resource]
+      plug =
+        Server.Plug.init(
+          server: server,
+          path: "/mcp",
+          resource: @resource,
+          auth: {AttestoMCP.Server.Phoenix, :protected_resource_options, [:diag_app]}
+        )
 
-      plug = Server.Plug.init(server: server, path: "/mcp", auth: phoenix_auth)
       response = mcp_request() |> bearer(token) |> Server.Plug.call(plug)
 
       assert response.status == 401
@@ -622,6 +638,49 @@ defmodule AttestoMCP.Server.AuthRefusalDiagnosticsTest do
 
       assert metadata.token_age_seconds in 75..85
       assert_no_leaks(metadata, [token, "usr_sensitive_subject"])
+
+      Process.put(:diag_test_revocation, :invalid)
+      invalid_token = mint_token(config, client_id: "client-phoenix-invalid", now: now - 40)
+      invalid_response = mcp_request() |> bearer(invalid_token) |> Server.Plug.call(plug)
+
+      assert invalid_response.status == 401
+
+      assert_receive {:refusal_diag_event, @policy_failure_event, %{count: 1},
+                      %{
+                        category: :principal_policy,
+                        error: :invalid_revocation_result,
+                        mount: "primary"
+                      }}
+
+      assert_receive {:refusal_diag_event, @auth_stop_event, _,
+                      %{mount: "primary", outcome: :policy_rejected, status: 401}}
+
+      assert_refusal(category: :invalid_credentials, mount: "primary")
+
+      exception = %DBConnection.ConnectionError{message: "private-database-message"}
+      Process.put(:diag_test_revocation, {:raise, exception})
+      outage_token = mint_token(config, client_id: "client-phoenix-outage", now: now - 20)
+      outage_response = mcp_request() |> bearer(outage_token) |> Server.Plug.call(plug)
+
+      assert outage_response.status == 503
+
+      assert_receive {:refusal_diag_event, @principal_unavailable_event, %{count: 1},
+                      outage_metadata}
+
+      assert outage_metadata == %{
+               category: :principal_policy,
+               error: :exception,
+               exception: DBConnection.ConnectionError,
+               mount: "primary"
+             }
+
+      assert_receive {:refusal_diag_event, @auth_stop_event, _,
+                      %{mount: "primary", outcome: :principal_unavailable, status: 503}}
+
+      refusal_metadata = assert_refusal(category: :invalid_credentials, mount: "primary")
+
+      assert_no_leaks(outage_metadata, ["private-database-message", "client-phoenix-outage"])
+      assert_no_leaks(refusal_metadata, ["private-database-message", "client-phoenix-outage"])
     end
 
     test "revoked token via custom :verify attaches attribution only when signature verifies", %{
