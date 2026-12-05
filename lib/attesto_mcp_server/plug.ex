@@ -885,11 +885,12 @@ defmodule AttestoMCP.Server.Plug do
          (anonymous_authentication?(conn, state.auth_opts) or challenges == []) do
       metadata = {"resource_metadata", metadata_url(conn, state.auth_opts)}
       scope = unauthorized_challenge_scope(conn, state, challenges)
+      {scheme, algorithm_params} = authentication_challenge_policy(state)
 
       put_resp_header(
         conn,
         "www-authenticate",
-        Attesto.Plug.OAuthError.format_challenge(:bearer, [metadata | scope])
+        Attesto.Plug.OAuthError.format_challenge(scheme, [metadata | scope] ++ algorithm_params)
       )
     else
       conn
@@ -1113,6 +1114,7 @@ defmodule AttestoMCP.Server.Plug do
              ScopePolicy.definition_mode?(scope_policy_for(request, state))
            )
            |> Map.merge(session_context)
+           |> put_http_client_capabilities(request, era)
            |> maybe_subscription_authorizer(request, conn, state)
            |> Map.put(:owner, request_owner(era, session_id)),
          definition_authorizer = definition_scope_authorizer(conn, state, request),
@@ -1128,7 +1130,7 @@ defmodule AttestoMCP.Server.Plug do
       cond do
         request.kind == :request and
           request.method == "subscriptions/listen" and
-            not subscription_reauthorization_available?(state.auth_opts) ->
+            not subscription_reauthorization_available?(state) ->
           error_response(
             conn,
             Map.get(request, :id),
@@ -1418,6 +1420,7 @@ defmodule AttestoMCP.Server.Plug do
     auth_opts
     |> maybe_configure_dynamic_origin()
     |> maybe_pin_resource_origin(canonical_resource)
+    |> maybe_apply_post_quantum_signatures_opt()
     |> Keyword.delete(:scopes)
     |> Keyword.delete(:allow_dynamic_origin)
     |> Keyword.delete(:allowed_hosts)
@@ -1429,6 +1432,82 @@ defmodule AttestoMCP.Server.Plug do
     |> Keyword.put(:send_error, &__MODULE__.attesto_send_error/3)
     |> AuthRefusal.wrap_boundary_options(auth_opts)
     |> AttestoMCP.Plug.ProtectResource.prepare()
+  end
+
+  defp maybe_apply_post_quantum_signatures_opt(opts) do
+    if Code.ensure_loaded?(AttestoMCP.Plug.Authenticate) and
+         function_exported?(AttestoMCP.Plug.Authenticate, :resolve_post_quantum_config, 2) do
+      opts
+    else
+      apply_post_quantum_signatures_opt(opts)
+    end
+  end
+
+  defp apply_post_quantum_signatures_opt(opts) do
+    case Keyword.fetch(opts, :post_quantum_signatures) do
+      :error ->
+        opts
+
+      {:ok, enabled} when is_boolean(enabled) ->
+        opts
+        |> Keyword.delete(:post_quantum_signatures)
+        |> wrap_config_post_quantum!(enabled)
+
+      {:ok, invalid} ->
+        raise ArgumentError,
+              "AttestoMCP.Server.Plug :post_quantum_signatures must be a boolean; got #{inspect(invalid)}"
+    end
+  end
+
+  defp wrap_config_post_quantum!(opts, enabled) do
+    case Keyword.fetch(opts, :config) do
+      {:ok, source} ->
+        Keyword.put(opts, :config, wrap_config_source!(source, enabled))
+
+      :error ->
+        raise ArgumentError, "AttestoMCP.Server.Plug :post_quantum_signatures requires :config"
+    end
+  end
+
+  defp wrap_config_source!(%Attesto.Config{} = config, enabled),
+    do: %{config | post_quantum_signatures: enabled}
+
+  defp wrap_config_source!(source, enabled) when is_function(source, 0),
+    do: {__MODULE__, :resolve_post_quantum_config, [source, enabled]}
+
+  defp wrap_config_source!({module, fun} = source, enabled)
+       when is_atom(module) and is_atom(fun),
+       do: {__MODULE__, :resolve_post_quantum_config, [source, enabled]}
+
+  defp wrap_config_source!({module, fun, args} = source, enabled)
+       when is_atom(module) and is_atom(fun) and is_list(args),
+       do: {__MODULE__, :resolve_post_quantum_config, [source, enabled]}
+
+  defp wrap_config_source!(other, _enabled) do
+    raise ArgumentError,
+          "AttestoMCP.Server.Plug :post_quantum_signatures requires :config to be an %Attesto.Config{}, " <>
+            "zero-arity function, or MFA tuple; got #{inspect(other)}"
+  end
+
+  @doc false
+  @spec resolve_post_quantum_config(term(), boolean()) :: Attesto.Config.t()
+  def resolve_post_quantum_config(source, enabled) when is_boolean(enabled) do
+    resolved =
+      case source do
+        fun when is_function(fun, 0) -> fun.()
+        {module, fun} -> apply(module, fun, [])
+        {module, fun, args} -> apply(module, fun, args)
+      end
+
+    case resolved do
+      %Attesto.Config{} = config ->
+        %{config | post_quantum_signatures: enabled}
+
+      other ->
+        raise ArgumentError,
+              "AttestoMCP.Server.Plug :post_quantum_signatures requires :config to resolve to an " <>
+                "%Attesto.Config{}; got #{inspect(other)}"
+    end
   end
 
   # Preserve the package's explicitly local legacy mode while translating it
@@ -2448,26 +2527,27 @@ defmodule AttestoMCP.Server.Plug do
 
   defp legacy_stream_authorizer(conn, state) do
     token = access_token(conn)
-    config = auth_config(state.auth_opts)
-    canonical = canonical_resource(conn, state.auth_opts)
-    trusted_audiences = trusted_audience_policy(state.auth_opts, canonical)
     initial_context = auth_context(conn)
 
     fn owner ->
-      with {:ok, event_scope_sets} <- owner_required_scope_sets(owner),
+      with {:ok, delivery_state} <- resolve_delivery_authentication(state),
+           {:ok, event_scope_sets} <- owner_required_scope_sets(owner),
            {:ok, required_scope_sets} <-
              prepend_required_scopes(
-               legacy_event_scopes(owner[:event], state.opts),
+               legacy_event_scopes(owner[:event], delivery_state.opts),
                event_scope_sets
              ) do
+        canonical = canonical_resource(conn, delivery_state.auth_opts)
+        trusted_audiences = trusted_audience_policy(delivery_state.auth_opts, canonical)
+
         reauthorize_delivery?(
           token,
-          config,
+          auth_config(delivery_state),
           trusted_audiences,
           initial_context,
           owner,
           required_scope_sets,
-          state
+          delivery_state
         )
       else
         _ -> false
@@ -2735,6 +2815,11 @@ defmodule AttestoMCP.Server.Plug do
       not is_map(meta["io.modelcontextprotocol/clientCapabilities"]) ->
         {:error, Error.invalid_params(%{"reason" => "clientCapabilities_required"})}
 
+      not AttestoMCP.Server.valid_modern_client_capabilities?(
+        meta["io.modelcontextprotocol/clientCapabilities"]
+      ) ->
+        {:error, Error.invalid_params(%{"reason" => "invalid_client_capabilities"})}
+
       true ->
         body_version = meta["io.modelcontextprotocol/protocolVersion"]
 
@@ -2788,6 +2873,17 @@ defmodule AttestoMCP.Server.Plug do
          _definition_authorizer
        ),
        do: :ok
+
+  defp put_http_client_capabilities(context, request, @modern) do
+    capabilities =
+      get_in(request, [:params, "_meta", "io.modelcontextprotocol/clientCapabilities"])
+
+    if is_map(capabilities),
+      do: Map.put(context, :client_capabilities, capabilities),
+      else: context
+  end
+
+  defp put_http_client_capabilities(context, _request, _era), do: context
 
   defp validate_declared_headers(conn, request, state, context, definition_authorizer) do
     declarations =
@@ -3329,9 +3425,11 @@ defmodule AttestoMCP.Server.Plug do
           state.auth_opts[:scopes_supported] || state.opts[:scopes_supported] ||
             AttestoMCP.Scopes.all(),
         bearer_methods_supported: ["header"],
+        dpop_bound_access_tokens_required:
+          if(state.auth_opts[:dpop_bound_access_tokens_required] == true, do: true),
         # The DPoP algorithm list follows what the mount's authentication
         # accepts, so a mount with no replay check does not advertise DPoP.
-        authenticate: state.auth_opts
+        authenticate: prepared_authenticate_options(state)
       )
 
     send_json(conn, 200, doc)
@@ -3660,21 +3758,22 @@ defmodule AttestoMCP.Server.Plug do
        ) do
     required = required_scopes_for(request, state.scope_opts)
     token = access_token(conn)
-    config = auth_config(state.auth_opts)
-    canonical = canonical_resource(conn, state.auth_opts)
-    trusted_audiences = trusted_audience_policy(state.auth_opts, canonical)
 
     Map.put(context, :subscription_authorize, fn owner ->
-      with {:ok, event_scope_sets} <- owner_required_scope_sets(owner),
+      with {:ok, delivery_state} <- resolve_delivery_authentication(state),
+           {:ok, event_scope_sets} <- owner_required_scope_sets(owner),
            {:ok, required_scope_sets} <- prepend_required_scopes(required, event_scope_sets) do
+        canonical = canonical_resource(conn, delivery_state.auth_opts)
+        trusted_audiences = trusted_audience_policy(delivery_state.auth_opts, canonical)
+
         reauthorize_delivery?(
           token,
-          config,
+          auth_config(delivery_state),
           trusted_audiences,
           context,
           owner,
           required_scope_sets,
-          state
+          delivery_state
         )
       else
         _ -> false
@@ -3684,8 +3783,18 @@ defmodule AttestoMCP.Server.Plug do
 
   defp maybe_subscription_authorizer(context, _request, _conn, _state), do: context
 
-  defp subscription_reauthorization_available?(auth_opts) do
-    match?(%Attesto.Config{}, auth_config(auth_opts))
+  defp subscription_reauthorization_available?(state) do
+    match?(%Attesto.Config{}, auth_config(state))
+  end
+
+  defp resolve_delivery_authentication(%{auth_resolver: nil} = state), do: {:ok, state}
+
+  defp resolve_delivery_authentication(%{auth_resolver: _resolver} = state) do
+    {:ok, resolve_authentication!(state)}
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
   end
 
   defp reauthorize_delivery?(
@@ -3836,8 +3945,8 @@ defmodule AttestoMCP.Server.Plug do
 
   defp owner_value(_owner, _key), do: nil
 
-  defp auth_config(auth_opts) do
-    case Keyword.get(auth_opts, :config) do
+  defp auth_config(state) do
+    case prepared_config_source(state) do
       config when is_function(config, 0) ->
         config.()
 
@@ -3852,7 +3961,20 @@ defmodule AttestoMCP.Server.Plug do
     end
   rescue
     _ -> nil
+  catch
+    _, _ -> nil
   end
+
+  defp prepared_config_source(%{auth_boundary: %{authenticate: prepared}})
+       when is_list(prepared) do
+    Keyword.get(prepared, :config)
+  end
+
+  defp prepared_config_source(%{auth_opts: auth_opts}) when is_list(auth_opts) do
+    Keyword.get(auth_opts, :config)
+  end
+
+  defp prepared_config_source(_other), do: nil
 
   defp access_token(conn) do
     case get_req_header(conn, "authorization") do
@@ -4027,13 +4149,64 @@ defmodule AttestoMCP.Server.Plug do
             []
         end ++ [{"resource_metadata", metadata_url}]
 
+    {scheme, algorithm_params} = authentication_challenge_policy(auth_opts)
+
     put_authenticate_challenge(
       conn,
-      Attesto.Plug.OAuthError.format_challenge(:bearer, params)
+      Attesto.Plug.OAuthError.format_challenge(scheme, params ++ algorithm_params)
     )
   rescue
     _ -> conn
   end
+
+  defp authentication_challenge_policy(auth) do
+    opts = prepared_authenticate_options(auth)
+
+    if Keyword.get(opts, :dpop_bound_access_tokens_required, false) == true do
+      algorithm_params = [{"algs", Enum.join(dpop_challenge_algorithms(opts), " ")}]
+
+      {:dpop, algorithm_params}
+    else
+      {:bearer, []}
+    end
+  rescue
+    _ -> {:bearer, []}
+  catch
+    _, _ -> {:bearer, []}
+  end
+
+  defp prepared_authenticate_options(%{auth_boundary: %{authenticate: opts}})
+       when is_list(opts),
+       do: opts
+
+  defp prepared_authenticate_options(opts) when is_list(opts) do
+    %{authenticate: prepared} = prepare_protect_resource(opts)
+    prepared
+  end
+
+  defp prepared_authenticate_options(_other), do: []
+
+  defp dpop_challenge_algorithms(opts) do
+    post_quantum? =
+      case resolve_config_source(Keyword.get(opts, :config)) do
+        %Attesto.Config{post_quantum_signatures: enabled} -> enabled
+        _ -> false
+      end
+
+    Attesto.DPoP.allowed_algs(post_quantum: post_quantum?)
+  end
+
+  defp resolve_config_source(config) when is_function(config, 0), do: config.()
+
+  defp resolve_config_source({module, function})
+       when is_atom(module) and is_atom(function),
+       do: apply(module, function, [])
+
+  defp resolve_config_source({module, function, args})
+       when is_atom(module) and is_atom(function) and is_list(args),
+       do: apply(module, function, args)
+
+  defp resolve_config_source(config), do: config
 
   defp error_status(%{"error" => %{"code" => -32601}}, @modern), do: 404
 

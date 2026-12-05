@@ -47,18 +47,22 @@ jobs:
           elixir-version: "1.18.3"
           otp-version: "27.3.4.19"
           version-type: strict
-      - name: Pin the package test graph to AttestoMCP 2.12.1
+      - name: Pin the package test graph to Attesto 2.37.0 and AttestoMCP 2.14.0
         run: |
-          sed -i 's/>= 2.12.1 and < 3.0.0/== 2.12.1/' mix.exs
-          grep -q '{:attesto_mcp, "== 2.12.1"}' mix.exs
+          sed -i 's/>= 2.37.0 and < 3.0.0/== 2.37.0/' mix.exs
+          sed -i 's/>= 2.14.0 and < 3.0.0/== 2.14.0/' mix.exs
+          grep -q '{:attesto, "== 2.37.0"}' mix.exs
+          grep -q '{:attesto_mcp, "== 2.14.0"}' mix.exs
           mix deps.unlock attesto_mcp attesto
           mix deps.get
       - name: Verify and exercise the retained minimum
         run: |
           mix run --no-start -e '
-            actual = Application.spec(:attesto_mcp, :vsn) |> to_string()
-            unless actual == "2.12.1",
-              do: raise("expected attesto_mcp 2.12.1, resolved #{actual}")
+            for {app, expected} <- [attesto: "2.37.0", attesto_mcp: "2.14.0"] do
+              actual = Application.spec(app, :vsn) |> to_string()
+              unless actual == expected,
+                do: raise("expected #{app} #{expected}, resolved #{actual}")
+            end
           '
           mix compile --warnings-as-errors
           mix test test/header_name_test.exs test/scope_map_test.exs test/plug_auth_test.exs
@@ -77,8 +81,8 @@ jobs:
           mix deps.get
           mix run --no-start -e '
             expected = [
-              attesto: ">= 2.36.0 and < 3.0.0",
-              attesto_mcp: ">= 2.12.1 and < 3.0.0"
+              attesto: ">= 2.37.0 and < 3.0.0",
+              attesto_mcp: ">= 2.14.0 and < 3.0.0"
             ]
             Enum.each(expected, fn {app, requirement} ->
               actual = Application.spec(app, :vsn) |> to_string()
@@ -96,12 +100,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: validate lowercase immutable coordinated refs
         env:
-          ATTESTO_REF: 92bf438a29d6350305b9616ca171d982be0524d5
-          ATTESTO_PHOENIX_REF: a9a951b9de53198cea95a4e948dbdb361c308833
-          ATTESTO_MCP_REF: 8f723b435bfedbd8e26ef2806dacef3209ebff60
+          ATTESTO_REF: f5f062af97bd285e02e967a19c7d57a77f5253c2
+          ATTESTO_PHOENIX_REF: 00133fdb590182736d20bba2abde478c94f5fcc5
+          ATTESTO_MCP_REF: be0c8f29f7854b97e58e8b65a34b8333bf383433
         run: |
           for ref in "$ATTESTO_REF" "$ATTESTO_PHOENIX_REF" "$ATTESTO_MCP_REF"; do
-            if ! printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$'; then
+            if ! grep -Eq '^[0-9a-f]{40}$' <<<"$ref"; then
               echo "coordinated source refs must be full lowercase 40-character commit SHAs" >&2
               exit 1
             fi
@@ -109,26 +113,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto
-          ref: 92bf438a29d6350305b9616ca171d982be0524d5
+          ref: f5f062af97bd285e02e967a19c7d57a77f5253c2
           path: coordinated/attesto
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_phoenix
-          ref: a9a951b9de53198cea95a4e948dbdb361c308833
+          ref: 00133fdb590182736d20bba2abde478c94f5fcc5
           path: coordinated/attesto_phoenix
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_mcp
-          ref: 8f723b435bfedbd8e26ef2806dacef3209ebff60
+          ref: be0c8f29f7854b97e58e8b65a34b8333bf383433
           path: coordinated/attesto_mcp
           persist-credentials: false
       - name: verify coordinated checkout commits
         env:
-          ATTESTO_REF: 92bf438a29d6350305b9616ca171d982be0524d5
-          ATTESTO_PHOENIX_REF: a9a951b9de53198cea95a4e948dbdb361c308833
-          ATTESTO_MCP_REF: 8f723b435bfedbd8e26ef2806dacef3209ebff60
+          ATTESTO_REF: f5f062af97bd285e02e967a19c7d57a77f5253c2
+          ATTESTO_PHOENIX_REF: 00133fdb590182736d20bba2abde478c94f5fcc5
+          ATTESTO_MCP_REF: be0c8f29f7854b97e58e8b65a34b8333bf383433
         run: |
           test "$(git -C coordinated/attesto rev-parse HEAD)" = "$ATTESTO_REF"
           test "$(git -C coordinated/attesto_phoenix rev-parse HEAD)" = \
@@ -137,7 +141,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: "1.20.4"
-          otp-version: "29.1.2"
+          otp-version: "29.1.3"
           version-type: strict
       - name: run coordinated source installer lane
         env:
@@ -145,9 +149,9 @@ jobs:
           ATTESTO_MCP_SOURCE_PATH: ${{ github.workspace }}/coordinated/attesto_mcp
           ATTESTO_SOURCE_PATH: ${{ github.workspace }}/coordinated/attesto
           ATTESTO_PHOENIX_SOURCE_PATH: ${{ github.workspace }}/coordinated/attesto_phoenix
-          ATTESTO_REF: 92bf438a29d6350305b9616ca171d982be0524d5
-          ATTESTO_PHOENIX_REF: a9a951b9de53198cea95a4e948dbdb361c308833
-          ATTESTO_MCP_REF: 8f723b435bfedbd8e26ef2806dacef3209ebff60
+          ATTESTO_REF: f5f062af97bd285e02e967a19c7d57a77f5253c2
+          ATTESTO_PHOENIX_REF: 00133fdb590182736d20bba2abde478c94f5fcc5
+          ATTESTO_MCP_REF: be0c8f29f7854b97e58e8b65a34b8333bf383433
         run: scripts/check_installer_coordinated.sh
 
   verify:
@@ -158,7 +162,7 @@ jobs:
           - elixir: "1.18.3"
             otp: "27.3.4.19"
           - elixir: "1.20.4"
-            otp: "29.1.2"
+            otp: "29.1.3"
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -187,13 +191,18 @@ jobs:
           elixir-version: ${{ matrix.elixir }}
           otp-version: ${{ matrix.otp }}
           version-type: strict
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: install pinned YAML interoperability parser
+        run: python -m pip install --disable-pip-version-check 'PyYAML==6.0.3'
       - run: mix deps.get
       - name: verify released Attesto dependency ranges
         run: |
           mix run --no-start -e '
             expected = [
-              attesto: ">= 2.36.0 and < 3.0.0",
-              attesto_mcp: ">= 2.12.1 and < 3.0.0"
+              attesto: ">= 2.37.0 and < 3.0.0",
+              attesto_mcp: ">= 2.14.0 and < 3.0.0"
             ]
             Enum.each(expected, fn {app, requirement} ->
               actual = Application.spec(app, :vsn) |> to_string()
@@ -201,7 +210,72 @@ jobs:
                 do: raise("expected #{app} #{requirement}, resolved #{actual}")
             end)
           '
+      - name: verify generated Skill frontmatter with PyYAML
+        run: |
+          ATTESTO_REQUIRE_YAML_INTEROP=1 mix test \
+            test/extensions_apps_skills_test.exs \
+            --only yaml_interop --warnings-as-errors
       - run: mix test.all
+      - name: verify post-quantum capability and non-skipping PQ tests
+        run: |
+          pq_capable_file="$RUNNER_TEMP/pq-capable"
+          PQ_CAPABLE_FILE="$pq_capable_file" mix run --no-start -e '
+            report = Attesto.CryptoAudit.report()
+            otp_major = String.to_integer(report.runtime.otp_release)
+
+            openssl_35_plus? =
+              case :crypto.info_lib() do
+                [{_, version_int, _} | _] when is_integer(version_int) ->
+                  version_int >= 0x30500000
+
+                _ ->
+                  false
+              end
+
+            advertised = report.capabilities.mldsa
+            supported = Attesto.MLDSA.supported_algorithms()
+            capable? = advertised != [] or (otp_major >= 29 and openssl_35_plus?)
+
+            if capable? and not ("ML-DSA-65" in supported) do
+              raise(
+                "runtime advertised PQ capability (otp=#{report.runtime.otp_release}, " <>
+                  "crypto=#{inspect(report.runtime.crypto_library)}, " <>
+                  "advertised=#{inspect(advertised)}) but ML-DSA-65 is unavailable"
+              )
+            end
+
+            if not capable? and supported != [] do
+              raise("Attesto.MLDSA reported #{inspect(supported)} without advertised runtime capability")
+            end
+
+            File.write!(System.fetch_env!("PQ_CAPABLE_FILE"), if(capable?, do: "1", else: "0"))
+          '
+          pq_capable="$(cat "$pq_capable_file")"
+          if [ "${{ matrix.otp }}" = "29.1.3" ] && [ "$pq_capable" != "1" ]; then
+            echo "OTP 29.1.3 lane must provide ML-DSA through OpenSSL 3.5+" >&2
+            exit 1
+          fi
+          mix test test/plug_post_quantum_reauth_test.exs --warnings-as-errors
+          if [ "$pq_capable" = "1" ]; then
+            pq_log="$RUNNER_TEMP/pq-tests.log"
+            set +e
+            ATTESTO_REQUIRE_PQ=1 mix test test/plug_post_quantum_reauth_test.exs \
+              --only post_quantum --warnings-as-errors > "$pq_log" 2>&1
+            pq_status=$?
+            set -e
+            cat "$pq_log"
+            if [ "$pq_status" -ne 0 ]; then
+              exit "$pq_status"
+            fi
+            if grep -Eiq '[1-9][0-9]* skipped' "$pq_log"; then
+              echo "PQ tests silently skipped on a PQ-capable runtime" >&2
+              exit 1
+            fi
+            if ! grep -Eq '(^[[:space:]]*[1-9][0-9]* tests?, 0 failures(, [0-9]+ excluded)?[[:space:]]*$|^Result: [1-9][0-9]* passed(, [0-9]+ excluded)?[[:space:]]*$)' "$pq_log"; then
+              echo "PQ test lane did not report a positive, zero-failure test count" >&2
+              exit 1
+            fi
+          fi
       - run: mix test test/ecto_session_store_test.exs --include ecto --warnings-as-errors
       - run: mix test test/legacy_bandit_test.exs test/p3_auth_acceptance_test.exs
       - run: MCP_REQUIREMENTS=2026-07-28 mix test test/conformance_fixture_test.exs --seed 0
@@ -219,11 +293,11 @@ jobs:
       - run: |
           archive_dir="$(find . -maxdepth 1 -type d -name 'attesto_mcp_server-*' -print -quit)"
           test -n "$archive_dir"
-          if find "$archive_dir" -type f -name 'mix.lock' -print -quit | grep -q .; then
+          if [ -n "$(find "$archive_dir" -type f -name 'mix.lock' -print -quit)" ]; then
             echo "package archive contains mix.lock" >&2
             exit 1
           fi
-          if find "$archive_dir" -type d \( -name _build -o -name cover -o -name doc -o -name deps \) -print -quit | grep -q .; then
+          if [ -n "$(find "$archive_dir" -type d \( -name _build -o -name cover -o -name doc -o -name deps \) -print -quit)" ]; then
             echo "package archive contains generated directories" >&2
             exit 1
           fi
@@ -289,7 +363,7 @@ jobs:
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: "1.20.4"
-          otp-version: "29.1.2"
+          otp-version: "29.1.3"
           version-type: strict
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -302,8 +376,8 @@ jobs:
         run: |
           mix run --no-start -e '
             expected = [
-              attesto: ">= 2.36.0 and < 3.0.0",
-              attesto_mcp: ">= 2.12.1 and < 3.0.0"
+              attesto: ">= 2.37.0 and < 3.0.0",
+              attesto_mcp: ">= 2.14.0 and < 3.0.0"
             ]
             Enum.each(expected, fn {app, requirement} ->
               actual = Application.spec(app, :vsn) |> to_string()
@@ -361,41 +435,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto
-          ref: 92bf438a29d6350305b9616ca171d982be0524d5
+          ref: f5f062af97bd285e02e967a19c7d57a77f5253c2
           path: coordinated/attesto
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_client
-          ref: c84bbd551b4b76523a9cab85564f5f2ebb9fcadb
+          ref: c2afd1a6ccfa1895d40e3020c924a151bf308103
           path: coordinated/attesto_client
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_phoenix
-          ref: a9a951b9de53198cea95a4e948dbdb361c308833
+          ref: 00133fdb590182736d20bba2abde478c94f5fcc5
           path: coordinated/attesto_phoenix
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_mcp
-          ref: 8f723b435bfedbd8e26ef2806dacef3209ebff60
+          ref: be0c8f29f7854b97e58e8b65a34b8333bf383433
           path: coordinated/attesto_mcp
           persist-credentials: false
       - name: verify coordinated OAuth source commits
         run: |
           test "$(git -C coordinated/attesto rev-parse HEAD)" = \
-            "92bf438a29d6350305b9616ca171d982be0524d5"
+            "f5f062af97bd285e02e967a19c7d57a77f5253c2"
           test "$(git -C coordinated/attesto_client rev-parse HEAD)" = \
-            "c84bbd551b4b76523a9cab85564f5f2ebb9fcadb"
+            "c2afd1a6ccfa1895d40e3020c924a151bf308103"
           test "$(git -C coordinated/attesto_phoenix rev-parse HEAD)" = \
-            "a9a951b9de53198cea95a4e948dbdb361c308833"
+            "00133fdb590182736d20bba2abde478c94f5fcc5"
           test "$(git -C coordinated/attesto_mcp rev-parse HEAD)" = \
-            "8f723b435bfedbd8e26ef2806dacef3209ebff60"
+            "be0c8f29f7854b97e58e8b65a34b8333bf383433"
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: "1.20.4"
-          otp-version: "29.1.2"
+          otp-version: "29.1.3"
           version-type: strict
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:

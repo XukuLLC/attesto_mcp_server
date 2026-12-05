@@ -261,7 +261,17 @@ defmodule AttestoMCP.Server.API do
   defdelegate app_registrations!(tool_name, tool_definition, app_definition),
     to: AttestoMCP.Server
 
-  @doc "Atomically registers an MCP Skill and its integrity-bound resources."
+  @doc """
+  Atomically registers an MCP Skill and its integrity-bound resources.
+
+  Enforces the Skills extension's 512-file and 16 MiB package ceiling. Because
+  inline static file contents are stored in the server registry, each resource
+  definition is also bounded by `:max_definition_bytes` (default 1,000,000
+  bytes) and the complete catalog by `:max_catalog_bytes` (default 8,000,000
+  bytes) and 1,000 total registrations; raise those server options or register
+  `{:skill, uri, definition}` with named-function resource handlers for larger
+  files.
+  """
   @spec register_skill(server(), String.t(), definition()) :: :ok | {:error, term()}
   defdelegate register_skill(server, uri, package), to: AttestoMCP.Server
 

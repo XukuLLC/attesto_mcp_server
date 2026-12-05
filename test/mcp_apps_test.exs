@@ -106,6 +106,104 @@ defmodule AttestoMCP.Server.MCPAppsTest do
       assert %{"result" => %{"tools" => [fallback]}} = request(without_ui, "tools/list", %{})
       refute Map.has_key?(fallback, "_meta")
     end
+
+    test "#{revision} enforces _meta.ui.visibility=[\"app\"] on generic tools without resourceUri" do
+      {:ok, server} = API.start_link([])
+      owner = self()
+      ref = make_ref()
+
+      assert :ok =
+               API.register_tool(server, "app_only_helper", %{
+                 description: "Called only by an MCP App UI",
+                 _meta: %{"ui" => %{"visibility" => ["app"]}},
+                 handler: fn _, _ ->
+                   send(owner, {ref, :app_only_called})
+                   {:ok, "app-only-ok"}
+                 end
+               })
+
+      assert :ok =
+               API.register_tool(server, "app_only_future", %{
+                 description: "App-only plus unknown future visibility",
+                 _meta: %{"ui" => %{"visibility" => ["app", "future"]}},
+                 handler: fn _, _ ->
+                   send(owner, {ref, :future_called})
+                   {:ok, "future-ok"}
+                 end
+               })
+
+      assert :ok =
+               API.register_tool(server, "model_visible_ui", %{
+                 description: "Model-visible UI tool with sibling metadata and no resourceUri",
+                 _meta: %{
+                   "ui" => %{"visibility" => ["model", "app"]},
+                   "com.example/keep" => "preserved"
+                 },
+                 handler: fn _, _ -> {:ok, "model-visible-ok"} end
+               })
+
+      assert :ok =
+               API.register_tool(server, "model_visible_with_uri", %{
+                 description: "Model-visible UI tool with resourceUri",
+                 _meta: %{"ui" => @tool_ui},
+                 handler: fn _, _ -> {:ok, "with-uri-ok"} end
+               })
+
+      {with_ui, with_ui_handshake} = connect(server, @revision, @declared)
+      {without_ui, _} = connect(server, @revision, %{})
+      {spoofed_ui, _} = connect(server, @revision, @spoofed)
+
+      assert %{"result" => %{"capabilities" => %{"extensions" => %{@extension => %{}}}}} =
+               with_ui_handshake
+
+      # Non-UI and spoofed-UI clients neither list nor call app-only tools,
+      # while model-visible UI tools remain visible/callable with _meta.ui stripped.
+      for non_ui <- [without_ui, spoofed_ui] do
+        assert %{"result" => %{"tools" => listed}} = request(non_ui, "tools/list", %{})
+        names = Enum.map(listed, & &1["name"])
+        assert Enum.sort(names) == ["model_visible_ui", "model_visible_with_uri"]
+
+        by_name = Map.new(listed, &{&1["name"], &1})
+        assert by_name["model_visible_ui"]["_meta"] == %{"com.example/keep" => "preserved"}
+        refute Map.has_key?(by_name["model_visible_with_uri"], "_meta")
+
+        assert %{"error" => %{"code" => -32_602}} =
+                 request(non_ui, "tools/call", %{"name" => "app_only_helper"})
+
+        assert %{"error" => %{"code" => -32_602}} =
+                 request(non_ui, "tools/call", %{"name" => "app_only_future"})
+
+        refute_received {^ref, _}
+
+        assert %{"result" => %{"content" => [%{"text" => "model-visible-ok"}]}} =
+                 request(non_ui, "tools/call", %{"name" => "model_visible_ui"})
+      end
+
+      # Negotiated UI clients see and can call all tools with _meta.ui intact.
+      assert %{"result" => %{"tools" => ui_listed}} = request(with_ui, "tools/list", %{})
+      ui_by_name = Map.new(ui_listed, &{&1["name"], &1})
+
+      assert Enum.sort(Map.keys(ui_by_name)) == [
+               "app_only_future",
+               "app_only_helper",
+               "model_visible_ui",
+               "model_visible_with_uri"
+             ]
+
+      assert ui_by_name["app_only_helper"]["_meta"] == %{"ui" => %{"visibility" => ["app"]}}
+
+      assert ui_by_name["model_visible_ui"]["_meta"] == %{
+               "ui" => %{"visibility" => ["model", "app"]},
+               "com.example/keep" => "preserved"
+             }
+
+      assert ui_by_name["model_visible_with_uri"]["_meta"] == %{"ui" => @tool_ui}
+
+      assert %{"result" => %{"content" => [%{"text" => "app-only-ok"}]}} =
+               request(with_ui, "tools/call", %{"name" => "app_only_helper"})
+
+      assert_receive {^ref, :app_only_called}
+    end
   end
 
   test "2026-07-28 rejects malformed extension declarations before calling a handler" do
@@ -150,6 +248,30 @@ defmodule AttestoMCP.Server.MCPAppsTest do
                Map.put(context, :client_capabilities, %{"extensions" => %{@extension => nil}}),
                @extension
              )
+  end
+
+  test "generic tools with malformed visibility fail closed for every client" do
+    {:ok, server} = API.start_link([])
+
+    malformed = ["app", [], [42, "app"], ["app", "app"], ["future"]]
+
+    for {visibility, index} <- Enum.with_index(malformed) do
+      assert :ok =
+               API.register_tool(server, "malformed_visibility_#{index}", %{
+                 _meta: %{"ui" => %{"visibility" => visibility}},
+                 handler: fn _, _ -> {:ok, "unreachable"} end
+               })
+    end
+
+    for capabilities <- [%{}, @declared] do
+      endpoint = endpoint(server, @modern, capabilities)
+      assert %{"result" => %{"tools" => []}} = request(endpoint, "tools/list", %{})
+
+      for index <- 0..(length(malformed) - 1) do
+        assert %{"error" => %{"code" => -32_602}} =
+                 request(endpoint, "tools/call", %{"name" => "malformed_visibility_#{index}"})
+      end
+    end
   end
 
   defp present_inventory(_tool, context) do

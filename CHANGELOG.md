@@ -1,5 +1,47 @@
 # Changelog
 
+## [3.15.0] - 2026-12-05
+
+Requires `attesto >= 2.37.0 and < 3.0.0` and
+`attesto_mcp >= 2.14.0 and < 3.0.0`.
+
+### Added
+
+- Server `:auth` options pass through
+  `dpop_bound_access_tokens_required: true`, allowing an entire MCP mount to
+  refuse Bearer presentation, publish the requirement in protected-resource
+  metadata, and return algorithm-bearing DPoP challenges for missing, invalid,
+  and insufficient-scope credentials.
+- CI verifies that the post-quantum test lane actually exercises ML-DSA on a
+  capable OTP/OpenSSL runtime instead of silently reporting skipped coverage.
+
+### Changed
+
+- Agent Skill `SKILL.md` frontmatter is emitted as strict, deterministic YAML
+  with hostile scalar, delimiter, Unicode, nesting, and key tests. The public
+  registry limits remain 512 resources and 16 MiB per skill. Empty nested maps
+  and lists are rejected because the reference StrictYAML parser forbids the
+  flow tokens needed to preserve their types; they are never emitted as null.
+  Structs, more than 32 nested containers, keys over 1,024 bytes, and YAML
+  noncharacters are rejected before serialization. A pinned PyYAML CI check
+  independently parses generated hostile-scalar frontmatter.
+- MCP App visibility is enforced even when generic `_meta.ui.visibility`
+  metadata has no `resourceUri`; app-only tools are neither listed nor callable
+  for clients that do not negotiate MCP Apps. Malformed generic visibility
+  values, including nil, empty, or non-list values, fail closed for every
+  client even when a `resourceUri` is also present. Modern HTTP mirror-header
+  selection now validates and applies the request capability map before
+  resolving an app-only tool.
+- Subscription and legacy-stream reauthorization use the effective prepared
+  Attesto configuration and re-run dynamic `:auth` resolvers for each delivery,
+  preserving per-mount post-quantum overrides and runtime rotation across
+  long-lived delivery paths.
+- Direct invalid Skill primitive registrations return a bounded validation
+  error instead of terminating the server when frontmatter is a struct.
+- Installer compatibility now covers the AttestoPhoenix 4.24 floor and 5.2
+  line, while test certificates use P-256/SHA-256 instead of legacy
+  SHA-1/secp160k1 fixtures.
+
 ## [3.14.2] - 2026-12-04
 
 ### Fixed

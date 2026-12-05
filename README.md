@@ -45,6 +45,9 @@ patched OTP 29 runtime and prefer RFC 10024 hybrid TLS for HTTP transports.
 RFC 9964 ML-DSA is enabled only through explicit core policy and is not added
 to FAPI 2.0 defaults. See the core
 [post-quantum deployment guide](https://github.com/XukuLLC/attesto/blob/main/guides/post_quantum.md).
+For coordinated source validation, compile the Attesto 2.37 candidate before
+AttestoMCP 2.14, then compile this server; the MCP layer consumes the core
+post-quantum policy and must not be built against the earlier core floor.
 
 ## Upgrading to 3.0
 
@@ -84,10 +87,10 @@ The [CHANGELOG](CHANGELOG.md) has the full 3.0 entry.
 
 Run this inside the Phoenix child application—not an umbrella root—with
 Igniter available and `attesto_phoenix` declared directly from Hex at a
-version compatible with `>= 4.24.0 and < 5.0.0`:
+version compatible with `>= 4.24.0 and < 6.0.0`:
 
 ```sh
-mix igniter.install attesto_mcp_server --base-url https://mcp.example.com
+mix igniter.install attesto_mcp_server@3.15.0 --base-url https://mcp.example.com
 ```
 
 `--base-url` is the externally reachable HTTPS origin, without `/mcp`; the
@@ -108,7 +111,7 @@ The installer:
   narrower cases that still need manual verification; and
 - adds a starter `server_status` tool and registration test.
 
-With `attesto_phoenix >= 4.24.0 and < 5.0.0`, one Phoenix host can serve
+With `attesto_phoenix >= 4.24.0 and < 6.0.0`, one Phoenix host can serve
 multiple named authorization profiles. The automatic integration keeps each
 profile's runtime callbacks isolated.
 
@@ -450,13 +453,13 @@ Non-Phoenix Plug hosts can add the package directly:
 
 ```elixir
 def deps do
-  [{:attesto_mcp_server, "~> 3.12"}]
+  [{:attesto_mcp_server, "~> 3.15"}]
 end
 ```
 
 Supervise `AttestoMCP.Server`, register definitions through
 `AttestoMCP.Server.API`, and mount `AttestoMCP.Server.Plug` directly. The
-[`examples/bandit.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v2.7.0/examples/bandit.exs) program demonstrates direct server
+[`examples/bandit.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.15.0/examples/bandit.exs) program demonstrates direct server
 startup, registration, and the protected Plug; the [usage guide](docs/usage.md)
 documents the transport and authentication options. Router and supervision
 wiring remain specific to the host. It also includes a
@@ -467,7 +470,7 @@ The production library depends on Plug rather than a particular HTTP server.
 Bandit is the documented development/test adapter. The loopback example returns
 401 until given a valid credential. The stdio adapter is available through
 `AttestoMCP.Server.Stdio.run/2` and
-[`examples/stdio.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v2.7.0/examples/stdio.exs).
+[`examples/stdio.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.15.0/examples/stdio.exs).
 
 ## Add features as needed
 

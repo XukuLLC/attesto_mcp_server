@@ -736,13 +736,26 @@ defmodule AttestoMCP.Server.Registry do
   defp defaults(:skill, identity, definition) do
     frontmatter = definition[:frontmatter] || %{}
 
+    {name, description} =
+      case frontmatter do
+        %{__struct__: _module} ->
+          {identity, ""}
+
+        value when is_map(value) ->
+          {Map.get(value, "name") || Map.get(value, :name) || identity,
+           Map.get(value, "description") || Map.get(value, :description) || ""}
+
+        _ ->
+          {identity, ""}
+      end
+
     {:ok,
      Map.merge(
        %{
          identity: identity,
          uri: identity,
-         name: frontmatter["name"] || frontmatter[:name] || identity,
-         description: frontmatter["description"] || frontmatter[:description] || "",
+         name: name,
+         description: description,
          frontmatter: frontmatter,
          resources: [],
          annotations: %{},

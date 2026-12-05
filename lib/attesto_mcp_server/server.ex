@@ -239,6 +239,13 @@ defmodule AttestoMCP.Server do
     authorize_selected_tool(GenServer.call(server, :registry), name, context, opts)
   end
 
+  @doc false
+  @spec valid_modern_client_capabilities?(term()) :: boolean()
+  def valid_modern_client_capabilities?(capabilities) when is_map(capabilities),
+    do: valid_modern_capabilities?(capabilities)
+
+  def valid_modern_client_capabilities?(_capabilities), do: false
+
   @doc "Dispatch one decoded request and return a correlated response/result."
   @spec dispatch(pid() | atom(), map(), context(), keyword()) :: term()
   def dispatch(server, request, context \\ %{}, opts \\ []) do

@@ -47,7 +47,7 @@ principal loader before reading the request body; it does not duplicate or
 reconfigure those responsibilities. There is no hard dependency from this
 package to `attesto_phoenix`.
 
-With `attesto_phoenix >= 4.24.0 and < 5.0.0`, one Phoenix host can serve
+With `attesto_phoenix >= 4.24.0 and < 6.0.0`, one Phoenix host can serve
 multiple named profiles. It binds each automatic protected-resource callback
 to the named profile loaded from the `otp_app` passed to the helper, keeping
 those profiles isolated. It does not select a profile from `conn.private`.
@@ -189,7 +189,7 @@ table. Review the generated notice and host migration status before enabling
 CIMD.
 
 This path supports direct public-Hex `attesto_phoenix` requirements that
-overlap `>= 4.24.0 and < 5.0.0` and Req requirements that overlap
+overlap `>= 4.24.0 and < 6.0.0` and Req requirements that overlap
 `>= 0.6.1 and < 1.0.0`. Existing stable requirements are narrowed to their
 intersection, which must contain at least one stable release; pre-release-only
 matches are intentionally rejected. The task accepts only the public packages
@@ -494,7 +494,7 @@ dependency:
 ```elixir
 defp deps do
   [
-    {:attesto_mcp_server, "~> 3.12"},
+    {:attesto_mcp_server, "~> 3.15"},
     {:bandit, "~> 1.6"}
   ]
 end
@@ -623,10 +623,17 @@ request exactly the hint receive only the method's minimum. On a server that
 filters listings by scope, they cannot see hidden tools and receive no
 `403 insufficient_scope` for them to trigger step-up authorization.
 
-The package requires `attesto_mcp >= 2.12.1 and < 3.0.0` and calls the public
+The package requires `attesto_mcp >= 2.14.0 and < 3.0.0` and calls the public
 `ProtectResource.prepare/1`, `authenticate/2`, and `authorize/3` contract
 directly. It shares the Origin check with
 `AttestoMCP.Plug.Authenticate.origin_allowed?/2`.
+
+Set `dpop_bound_access_tokens_required: true` in `:auth` when the entire MCP
+mount must refuse Bearer presentation. The mount then requires a DPoP-bound
+access token and proof for every request and returns a DPoP challenge listing
+the algorithms accepted by its effective classical or post-quantum policy.
+Configure the shared `replay_check`; DPoP-only mode retains the normal replay
+protection requirement.
 
 ### DPoP target URI
 
@@ -1997,16 +2004,19 @@ changes. Registered definitions are never modified.
 ### Serving an MCP App
 
 This integration follows the current
-[MCP Apps extension draft](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/draft/apps.mdx).
-The extension is not yet a base-protocol feature, so later drafts may require a
-compatibility update.
+[MCP Apps extension documentation](https://modelcontextprotocol.io/extensions/apps/overview)
+and the [MCP Apps specification (`2026-01-26`)](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx).
+MCP Apps is an optional negotiated extension (`io.modelcontextprotocol/ui`) rather
+than a base-protocol requirement, so clients that do not declare it fall back to
+ordinary tool behavior.
 
 `register_app/4` atomically registers a tool and its `ui://` HTML resource.
 The server advertises `io.modelcontextprotocol/ui` automatically, adds the
 tool's `_meta.ui` only when the client declares
 `text/html;profile=mcp-app`, and keeps the tool's ordinary text result as the
 fallback. A tool with `visibility: ["app"]` is hidden and uncallable when the
-client did not negotiate MCP Apps.
+client did not negotiate MCP Apps, including generic tools registered with
+`_meta.ui.visibility` and no `resourceUri`.
 
 ```elixir
 alias AttestoMCP.Server.API
@@ -2049,8 +2059,20 @@ and the current
 
 `register_skill/3` atomically registers a standards-conforming skill entry,
 its generated `SKILL.md`, and every supporting resource. It computes the
-required SHA-256 digests and byte sizes, enforces the extension's 512-file and
-16 MiB limits, and advertises `io.modelcontextprotocol/skills` automatically.
+required SHA-256 digests and byte sizes, enforces the Skills extension's
+512-file and 16 MiB package ceiling, and advertises
+`io.modelcontextprotocol/skills` automatically. Because `register_skill/3`
+stores each static skill file inside an inline resource handler in the server
+registry, the effective in-memory size is also bounded by the server's registry
+limits: `:max_definition_bytes` (default `1_000_000` bytes per resource
+definition, including base64 expansion for binary blobs and closure overhead),
+`:max_catalog_bytes` (default `8_000_000` bytes for the entire catalog across
+all primitives), and the `1_000`-registration catalog cap, as well as
+`:max_json_bytes` / `:max_message_bytes` when files are read via
+`resources/read`. Raise `:max_definition_bytes` and `:max_catalog_bytes`
+(up to `64_000_000` bytes) on `start_link/1` to store larger inline static
+skills up to the 16 MiB extension cap, or register `{:skill, uri, definition}`
+with named-function resource handlers that load large files on demand.
 The server implements `skills/list` and `skills/get` for `2026-07-28`; skill
 files use ordinary `resources/read`. Directory reads are not advertised.
 
@@ -2074,8 +2096,17 @@ files use ordinary `resources/read`. Directory reads are not advertised.
 ```
 
 Use `skill_registrations!/2` to compose the skill into a startup catalog. The
-helper writes the supplied JSON-compatible frontmatter as YAML frontmatter and
-passes every field through to the skill entry. Supporting files may be a
+helper serializes the supplied JSON-compatible frontmatter as Agent
+Skills-compatible block-style YAML frontmatter and passes every field through
+to the skill entry. Empty maps and lists are rejected: the reference
+StrictYAML parser forbids the flow syntax needed to preserve those collection
+types, so omitting an optional empty field avoids an ambiguous `null` value.
+Frontmatter is checked before serialization: structs and YAML's U+FFFE/U+FFFF
+noncharacters are rejected, nesting is limited to 32 containers, and each key
+is limited to 1,024 UTF-8 bytes. CI checks the emitted restricted block syntax;
+the interoperability lane also round-trips hostile scalars through pinned
+PyYAML. The serializer does not claim to implement arbitrary YAML input.
+Supporting files may be a
 binary or `%{content: binary, mime_type: string}`. Scopes, alternative scope
 sets, authorization, and cache policy on the package apply to both the skill
 entry and all of its resources.
