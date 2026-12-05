@@ -75,6 +75,16 @@ defmodule AttestoMCP.Server.PlugMetadataTest do
 
     acknowledged = Keyword.put(auth, :dpop_replay_unprotected_acknowledged?, true)
     assert [_ | _] = metadata.(acknowledged)["dpop_signing_alg_values_supported"]
+
+    dpop_only =
+      auth
+      |> Keyword.put(:replay_check, fn _key, _ttl -> :ok end)
+      |> Keyword.put(:dpop_bound_access_tokens_required, true)
+
+    assert %{
+             "dpop_bound_access_tokens_required" => true,
+             "dpop_signing_alg_values_supported" => [_ | _]
+           } = metadata.(dpop_only)
   end
 
   test "protected-resource metadata bypasses mount authorization", %{server: server} do

@@ -1,5 +1,27 @@
 # Migration runbook
 
+## 3.15 dependency floors and DPoP-only mounts
+
+Version 3.15 requires `attesto >= 2.37.0 and < 3.0.0` and
+`attesto_mcp >= 2.14.0 and < 3.0.0`. Upgrade those packages before deploying
+the server. In a coordinated source build, compile Attesto first, then
+AttestoMCP, and finally this server so AttestoMCP sees the candidate core API.
+
+A mount configured with `dpop_bound_access_tokens_required: true` now
+advertises that requirement in protected-resource metadata and consistently
+uses algorithm-bearing DPoP challenges for anonymous, invalid-token, and
+route-scope refusals. Definition-scoped denials retain the existing neutral
+unknown-definition response and omit authentication details so they do not
+disclose hidden definitions. Clients must send a DPoP-bound access token under
+the `DPoP` authorization scheme together with its proof.
+
+Skill frontmatter now rejects empty maps and lists because the reference
+StrictYAML parser cannot preserve their types without forbidden flow tokens.
+Before upgrading, omit optional empty collections or populate them; otherwise
+`skill_registrations!/2` will reject that Skill during startup.
+
+No storage migration is required.
+
 ## 3.12 challenge scope
 
 3.12.0 omits `scope` from built-in 401 challenges by default. An anonymous

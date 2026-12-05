@@ -1132,7 +1132,7 @@ defmodule AttestoMCP.Server.ScopePolicyAcceptanceTest do
     assert dpop_response.status == 200
     assert Agent.get(replay_count, & &1) == 1
 
-    cert = AttestoMCP.Test.Factory.self_signed_cert_der()
+    cert = AttestoMCP.Server.TestCert.self_signed_cert_der()
     {:ok, thumbprint} = Attesto.MTLS.compute_thumbprint(cert)
     {:ok, cert_count} = Agent.start_link(fn -> 0 end)
 

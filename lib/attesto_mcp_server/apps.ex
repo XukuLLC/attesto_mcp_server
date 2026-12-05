@@ -83,8 +83,15 @@ defmodule AttestoMCP.Server.Apps do
         nil ->
           [tool]
 
-        _ui ->
-          if supported?, do: [tool], else: [strip_ui(tool)]
+        ui ->
+          visibility = visibility(ui)
+
+          cond do
+            visibility == [] -> []
+            supported? -> [tool]
+            "model" in visibility -> [strip_ui(tool)]
+            true -> []
+          end
       end
     end)
   end
@@ -92,8 +99,12 @@ defmodule AttestoMCP.Server.Apps do
   @spec callable?(map(), map()) :: boolean()
   def callable?(tool, context) when is_map(tool) and is_map(context) do
     case tool_ui(tool) do
-      nil -> true
-      ui -> "model" in visibility(ui) or supported?(context)
+      nil ->
+        true
+
+      ui ->
+        visibility = visibility(ui)
+        visibility != [] and ("model" in visibility or supported?(context))
     end
   end
 
@@ -348,8 +359,7 @@ defmodule AttestoMCP.Server.Apps do
       meta when is_map(meta) ->
         case Map.get(meta, "ui", Map.get(meta, :ui)) do
           ui when is_map(ui) ->
-            uri = Map.get(ui, "resourceUri", Map.get(ui, :resourceUri))
-            if is_binary(uri), do: ui
+            if ui_metadata?(ui), do: ui
 
           _ ->
             nil
@@ -360,10 +370,31 @@ defmodule AttestoMCP.Server.Apps do
     end
   end
 
+  defp ui_metadata?(ui) do
+    Map.has_key?(ui, "resourceUri") or Map.has_key?(ui, :resourceUri) or
+      Map.has_key?(ui, "visibility") or Map.has_key?(ui, :visibility)
+  end
+
   defp visibility(ui) do
-    case Map.get(ui, "visibility", Map.get(ui, :visibility)) do
-      values when is_list(values) and values != [] -> Enum.filter(values, &(&1 in @visibilities))
-      _ -> @visibilities
+    case fetch_ui_value(ui, "visibility", :visibility) do
+      :error ->
+        @visibilities
+
+      {:ok, values}
+      when is_list(values) and values != [] ->
+        if Enum.uniq(values) == values and Enum.all?(values, &is_binary/1),
+          do: Enum.filter(values, &(&1 in @visibilities)),
+          else: []
+
+      {:ok, _malformed} ->
+        []
+    end
+  end
+
+  defp fetch_ui_value(ui, string_key, atom_key) do
+    case Map.fetch(ui, string_key) do
+      {:ok, value} -> {:ok, value}
+      :error -> Map.fetch(ui, atom_key)
     end
   end
 

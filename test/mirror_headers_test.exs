@@ -278,6 +278,74 @@ defmodule AttestoMCP.Server.MirrorHeadersTest do
            ).status == 400
   end
 
+  test "modern HTTP selects app-only x-mcp-header declarations after client capabilities", %{
+    server: server,
+    config: config
+  } do
+    assert :ok =
+             Server.register_tool(server, "app-mirror", %{
+               _meta: %{"ui" => %{"visibility" => ["app"]}},
+               input_schema: %{
+                 "type" => "object",
+                 "properties" => %{
+                   "account" => %{"type" => "string", "x-mcp-header" => "account"}
+                 }
+               },
+               handler: fn _, _ -> {:ok, "accepted"} end
+             })
+
+    token = token(config)
+
+    capabilities = %{
+      "extensions" => %{
+        "io.modelcontextprotocol/ui" => %{
+          "mimeTypes" => ["text/html;profile=mcp-app"]
+        }
+      }
+    }
+
+    assert call(
+             server,
+             config,
+             token,
+             "app-mirror",
+             %{"account" => "acct-42"},
+             "app-mirror",
+             [{"mcp-param-account", "acct-42"}],
+             capabilities
+           ).status == 200
+
+    assert call(
+             server,
+             config,
+             token,
+             "app-mirror",
+             %{"account" => "acct-42"},
+             "app-mirror",
+             [],
+             capabilities
+           ).status == 400
+
+    malformed_capabilities = put_in(capabilities, ["extensions", "unprefixed"], %{})
+
+    malformed =
+      call(
+        server,
+        config,
+        token,
+        "app-mirror",
+        %{"account" => "acct-42"},
+        "app-mirror",
+        [{"mcp-param-account", "acct-42"}],
+        malformed_capabilities
+      )
+
+    assert malformed.status == 400
+
+    assert %{"error" => %{"data" => %{"reason" => "invalid_client_capabilities"}}} =
+             Jason.decode!(malformed.resp_body)
+  end
+
   test "missing sentinel delimiters are compared literally", %{server: server, config: config} do
     register_tool(server, "literal", %{
       "type" => "object",
@@ -537,6 +605,10 @@ defmodule AttestoMCP.Server.MirrorHeadersTest do
   defp maybe_put_mirror_header(conn, name, value), do: put_req_header(conn, name, value)
 
   defp call(server, config, token, name, arguments, mcp_name, extra_headers) do
+    call(server, config, token, name, arguments, mcp_name, extra_headers, %{})
+  end
+
+  defp call(server, config, token, name, arguments, mcp_name, extra_headers, capabilities) do
     request = %{
       "jsonrpc" => "2.0",
       "id" => 1,
@@ -546,7 +618,7 @@ defmodule AttestoMCP.Server.MirrorHeadersTest do
         "arguments" => arguments,
         "_meta" => %{
           "io.modelcontextprotocol/protocolVersion" => @version,
-          "io.modelcontextprotocol/clientCapabilities" => %{}
+          "io.modelcontextprotocol/clientCapabilities" => capabilities
         }
       }
     }
