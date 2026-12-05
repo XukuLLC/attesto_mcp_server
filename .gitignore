@@ -7,4 +7,4 @@ deps/
 erl_crash.dump
 attesto_mcp_server-*/
 examples/consumer/mix.lock
-mix.lock
+fixtures/*/mix.lock

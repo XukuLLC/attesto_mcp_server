@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.15.1] - 2026-12-05
+
+### Fixed
+
+- Track the development dependency lockfile so trusted publishing can verify
+  the exact dependency graph from a clean tag checkout before compiling and
+  staging the package. The 3.15.0 tag stopped at this check and was not
+  published.
+
 ## [3.15.0] - 2026-12-05
 
 Requires `attesto >= 2.37.0 and < 3.0.0` and
