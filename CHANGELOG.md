@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.17.0] - 2026-12-11
+
+The installer requires `attesto_phoenix >= 5.4.0 and < 6.0.0`.
+
+### Changed
+
+- `mix attesto_mcp_server.install` requires `attesto_phoenix >= 5.4.0 and
+  < 6.0.0` (before: `>= 4.24.0 and < 6.0.0`). attesto_phoenix 5.4.0 is built on
+  attesto 2.39.0, the floor this server already declares, and carries the
+  December 2026 PKCE, device-code and CIBA revocation, OpenID4VCI scope-filter,
+  and Phoenix EEF-CVE-2026-121807 fixes. The installer narrows an overlapping
+  host requirement such as `~> 5.0` to `>= 5.4.0 and < 6.0.0` and refuses one
+  that allows only earlier versions, such as `~> 4.0`, before editing any file.
+  The package itself still has no `attesto_phoenix` dependency.
+
+### Documentation
+
+- Updated version references left at 3.15.0 after the 3.16.0 release, and
+  listed the current declared floors, including `jason`, `plug`, and
+  `db_connection`, in the dependency inventory.
+
 ## [3.16.0] - 2026-12-10
 
 Requires `attesto >= 2.39.0 and < 3.0.0` and `attesto_mcp >= 2.15.0 and < 3.0.0`.

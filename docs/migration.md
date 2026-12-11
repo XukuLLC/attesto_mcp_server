@@ -45,6 +45,19 @@ What operators see during a mixed 3.15.1 / new-version rolling deploy:
 - Hosts using Ecto SQL adapters with PostgreSQL pull `db_connection >= 2.10.3`
   through the new optional dependency floor.
 
+## 3.17 installer requirement
+
+The installer requires `attesto_phoenix >= 5.4.0 and < 6.0.0` (was
+`>= 4.24.0 and < 6.0.0`). It narrows an overlapping requirement such as
+`~> 5.0` to that range and refuses a requirement that allows only earlier
+versions, such as `~> 4.0`, before editing any file. A host on attesto_phoenix
+4.x upgrades to 5.4 or later first; see the attesto_phoenix
+[5.0 upgrade guide](https://hexdocs.pm/attesto_phoenix/upgrade_5_0.html).
+
+Applications that already ran the installer keep their `mix.exs` unchanged.
+The server package has no `attesto_phoenix` dependency and no storage change,
+so 3.16 and 3.17 nodes can serve side by side during a rolling deploy.
+
 ## 3.16 dependency floors
 
 Version 3.16 requires `attesto >= 2.39.0 and < 3.0.0` and

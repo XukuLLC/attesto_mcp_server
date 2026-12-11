@@ -370,11 +370,11 @@ defmodule Mix.Tasks.AttestoMcpServer.InstallTest do
     end
 
     assert diff =~
-             ~s({:attesto_phoenix, ">= 4.24.0 and < 6.0.0"})
+             ~s({:attesto_phoenix, ">= 5.4.0 and < 6.0.0"})
 
     phoenix_floor =
       true
-      |> project(attesto_phoenix_requirement: "== 4.24.0")
+      |> project(attesto_phoenix_requirement: "== 5.4.0")
       |> install(["--base-url", "https://mcp.example.com"])
 
     assert phoenix_floor.issues == []
@@ -386,27 +386,9 @@ defmodule Mix.Tasks.AttestoMcpServer.InstallTest do
       |> Rewrite.source!("mix.exs")
       |> Rewrite.Source.get(:content)
 
-    floor_dep = ~s({:attesto_phoenix, "== 4.24.0"})
+    floor_dep = ~s({:attesto_phoenix, "== 5.4.0"})
     assert length(:binary.matches(phoenix_floor_mix, floor_dep)) == 1
     assert phoenix_floor_mix =~ floor_dep
-
-    phoenix_four =
-      true
-      |> project(attesto_phoenix_requirement: "~> 4.0")
-      |> install(["--base-url", "https://mcp.example.com"])
-
-    assert phoenix_four.issues == []
-
-    phoenix_four_mix =
-      phoenix_four
-      |> apply_igniter!()
-      |> Map.fetch!(:rewrite)
-      |> Rewrite.source!("mix.exs")
-      |> Rewrite.Source.get(:content)
-
-    supported_four_dep = ~s({:attesto_phoenix, ">= 4.24.0 and < 5.0.0"})
-    assert length(:binary.matches(phoenix_four_mix, supported_four_dep)) == 1
-    assert phoenix_four_mix =~ supported_four_dep
 
     phoenix_five =
       true
@@ -422,13 +404,13 @@ defmodule Mix.Tasks.AttestoMcpServer.InstallTest do
       |> Rewrite.source!("mix.exs")
       |> Rewrite.Source.get(:content)
 
-    supported_five_dep = ~s({:attesto_phoenix, "~> 5.0"})
+    supported_five_dep = ~s({:attesto_phoenix, ">= 5.4.0 and < 6.0.0"})
     assert length(:binary.matches(phoenix_five_mix, supported_five_dep)) == 1
     assert phoenix_five_mix =~ supported_five_dep
 
     phoenix_five_minor =
       true
-      |> project(attesto_phoenix_requirement: "~> 5.2")
+      |> project(attesto_phoenix_requirement: "~> 5.4")
       |> install(["--base-url", "https://mcp.example.com"])
 
     assert phoenix_five_minor.issues == []
@@ -440,7 +422,7 @@ defmodule Mix.Tasks.AttestoMcpServer.InstallTest do
       |> Rewrite.source!("mix.exs")
       |> Rewrite.Source.get(:content)
 
-    supported_five_minor_dep = ~s({:attesto_phoenix, "~> 5.2"})
+    supported_five_minor_dep = ~s({:attesto_phoenix, "~> 5.4"})
     assert length(:binary.matches(phoenix_five_minor_mix, supported_five_minor_dep)) == 1
     assert phoenix_five_minor_mix =~ supported_five_minor_dep
 
@@ -461,7 +443,7 @@ defmodule Mix.Tasks.AttestoMcpServer.InstallTest do
     assert length(
              :binary.matches(
                phoenix_ceiling_mix,
-               ~s({:attesto_phoenix, ">= 4.24.0 and < 6.0.0"})
+               ~s({:attesto_phoenix, ">= 5.4.0 and < 6.0.0"})
              )
            ) == 1
 
@@ -540,15 +522,19 @@ defmodule Mix.Tasks.AttestoMcpServer.InstallTest do
       [attesto_phoenix_requirement: "== 4.22.1"],
       [attesto_phoenix_requirement: "== 4.23.0"],
       [attesto_phoenix_requirement: "< 4.24.0"],
+      [attesto_phoenix_requirement: "== 4.24.0"],
+      [attesto_phoenix_requirement: "~> 4.0"],
+      [attesto_phoenix_requirement: "== 5.3.0"],
+      [attesto_phoenix_requirement: "< 5.4.0"],
       [attesto_phoenix_requirement: "~> 6.0"],
       [
         attesto_phoenix_dependency:
-          ~s({:attesto_phoenix, ">= 4.24.0 and < 6.0.0", ) <>
+          ~s({:attesto_phoenix, ">= 5.4.0 and < 6.0.0", ) <>
             ~s(git: "https://example.com/attesto_phoenix.git"})
       ],
       [
         attesto_phoenix_dependency:
-          ~s({:attesto_phoenix, ">= 4.24.0 and < 6.0.0", path: "../attesto_phoenix"})
+          ~s({:attesto_phoenix, ">= 5.4.0 and < 6.0.0", path: "../attesto_phoenix"})
       ]
     ]
 

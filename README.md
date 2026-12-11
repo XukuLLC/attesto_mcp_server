@@ -87,10 +87,10 @@ The [CHANGELOG](CHANGELOG.md) has the full 3.0 entry.
 
 Run this inside the Phoenix child application—not an umbrella root—with
 Igniter available and `attesto_phoenix` declared directly from Hex at a
-version compatible with `>= 4.24.0 and < 6.0.0`:
+version compatible with `>= 5.4.0 and < 6.0.0`:
 
 ```sh
-mix igniter.install attesto_mcp_server@3.15.0 --base-url https://mcp.example.com
+mix igniter.install attesto_mcp_server@3.17.0 --base-url https://mcp.example.com
 ```
 
 `--base-url` is the externally reachable HTTPS origin, without `/mcp`; the
@@ -111,8 +111,7 @@ The installer:
   narrower cases that still need manual verification; and
 - adds a starter `server_status` tool and registration test.
 
-With `attesto_phoenix >= 4.24.0 and < 6.0.0`, one Phoenix host can serve
-multiple named authorization profiles. The automatic integration keeps each
+One Phoenix host can serve multiple named authorization profiles. The automatic integration keeps each
 profile's runtime callbacks isolated.
 
 Review every installer notice, including any migration command and exact manual
@@ -463,7 +462,7 @@ end
 
 Supervise `AttestoMCP.Server`, register definitions through
 `AttestoMCP.Server.API`, and mount `AttestoMCP.Server.Plug` directly. The
-[`examples/bandit.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.15.0/examples/bandit.exs) program demonstrates direct server
+[`examples/bandit.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.17.0/examples/bandit.exs) program demonstrates direct server
 startup, registration, and the protected Plug; the [usage guide](docs/usage.md)
 documents the transport and authentication options. Router and supervision
 wiring remain specific to the host. It also includes a
@@ -474,7 +473,7 @@ The production library depends on Plug rather than a particular HTTP server.
 Bandit is the documented development/test adapter. The loopback example returns
 401 until given a valid credential. The stdio adapter is available through
 `AttestoMCP.Server.Stdio.run/2` and
-[`examples/stdio.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.15.0/examples/stdio.exs).
+[`examples/stdio.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.17.0/examples/stdio.exs).
 
 ## Add features as needed
 

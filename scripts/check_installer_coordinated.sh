@@ -307,7 +307,7 @@ digest_tree() {
     expected = [
       {:attesto, ">= 2.39.0 and < 3.0.0"},
       {:attesto_mcp, ">= 2.15.0 and < 3.0.0"},
-      {:attesto_phoenix, ">= 4.24.0 and < 6.0.0"}
+      {:attesto_phoenix, ">= 5.4.0 and < 6.0.0"}
     ]
 
     for {app, requirement} <- expected do
