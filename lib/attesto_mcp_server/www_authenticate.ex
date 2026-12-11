@@ -31,7 +31,7 @@ defmodule AttestoMCP.Server.WWWAuthenticate do
           {:ok, {scheme, []}}
 
         <<?\s, tail::binary>> ->
-          with {:ok, params} <- parse_params(skip_sp(tail), [], MapSet.new()) do
+          with {:ok, params} <- parse_params(skip_sp(tail), [], %{}) do
             {:ok, {scheme, params}}
           end
 
@@ -66,10 +66,10 @@ defmodule AttestoMCP.Server.WWWAuthenticate do
   defp parse_params(input, acc, seen) do
     with {:ok, raw_name, rest} <- parse_token(input),
          name = String.downcase(raw_name),
-         false <- MapSet.member?(seen, name),
+         false <- Map.has_key?(seen, name),
          <<?=, rest::binary>> <- skip_ows(rest),
          {:ok, value, rest} <- parse_value(skip_ows(rest)) do
-      parse_after_param(skip_ows(rest), [{name, value} | acc], MapSet.put(seen, name))
+      parse_after_param(skip_ows(rest), [{name, value} | acc], Map.put(seen, name, true))
     else
       _other -> :error
     end

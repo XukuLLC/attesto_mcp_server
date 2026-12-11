@@ -752,14 +752,14 @@ defmodule AttestoMCP.Server.Schema do
   defp compiled_ref_expansion_budget(%JSV.Root{root_key: root_key, validators: validators}) do
     scopes = [JSV.Key.namespace_of(root_key)]
 
-    case expand_compiled_key(root_key, validators, MapSet.new(), scopes, @max_ref_expansions) do
+    case expand_compiled_key(root_key, validators, %{}, scopes, @max_ref_expansions) do
       {:ok, _remaining} -> :ok
       {:error, _} = error -> error
     end
   end
 
   defp expand_compiled_key(key, validators, visiting, scopes, remaining) do
-    if MapSet.member?(visiting, key) do
+    if Map.has_key?(visiting, key) do
       {:ok, remaining}
     else
       case Map.fetch(validators, key) do
@@ -767,7 +767,7 @@ defmodule AttestoMCP.Server.Schema do
           expand_compiled_validator(
             validator,
             validators,
-            MapSet.put(visiting, key),
+            Map.put(visiting, key, true),
             push_ref_scope(scopes, key),
             remaining
           )
