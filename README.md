@@ -40,10 +40,10 @@ using a dedicated Elixir 1.18+ runtime.
 ## Post-quantum deployment
 
 The server reuses the authentication and signing boundary from `attesto_mcp`
-and `attesto`; it does not introduce a second cryptosystem. Run hosts on a
-patched OTP 29 runtime and prefer RFC 10024 hybrid TLS for HTTP transports.
-RFC 9964 ML-DSA is enabled only through explicit core policy and is not added
-to FAPI 2.0 defaults. See the core
+and `attesto`; it does not introduce a second cryptosystem. Run hosts on OTP
+28.5 or later linked to OpenSSL 3.5 or later and prefer RFC 10024 hybrid TLS
+for HTTP transports. RFC 9964 ML-DSA is enabled only through explicit core
+policy and is not added to FAPI 2.0 defaults. See the core
 [post-quantum deployment guide](https://github.com/XukuLLC/attesto/blob/main/guides/post_quantum.md).
 For coordinated source validation, compile the Attesto 2.37 candidate before
 AttestoMCP 2.14, then compile this server; the MCP layer consumes the core
@@ -319,12 +319,16 @@ without disclosing whether the definition exists. An optional HTTP
 `context_builder` can add application data under `context.host_context` without
 replacing the authenticated identity or claims.
 
-For loaded principal structs, set the HTTP Plug's `principal_binding` callback
-to a small stable identifier. Handlers continue to receive the complete value
-as `context.principal`, while sessions, subscriptions, cursors, and accounting
-use `context.principal_binding`. A separate Plug-level `authorize` callback can
-gate the complete mount once per authenticated HTTP leg and returns a neutral
-403 on denial. See [principal loading and mount authorization](docs/usage.md#phoenix-installation).
+Loaded principal structs work as the default binding without extra
+configuration (the session store persists a struct-free canonical comparison
+form while handlers receive the original struct). When a loaded principal has
+fields that vary between loads or contains PII, set the HTTP Plug's
+`principal_binding` callback to a small stable identifier. Handlers continue to
+receive the complete value as `context.principal`, while sessions,
+subscriptions, cursors, and accounting use `context.principal_binding`. A
+separate Plug-level `authorize` callback can gate the complete mount once per
+authenticated HTTP leg and returns a neutral 403 on denial. See
+[principal loading and mount authorization](docs/usage.md#phoenix-installation).
 
 Applications needing definition-scoped HTTP authorization can enable the
 bounded `scope_policy` modes documented in

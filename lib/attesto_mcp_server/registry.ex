@@ -503,11 +503,22 @@ defmodule AttestoMCP.Server.Registry do
 
   defp normalize_nested(type, definition) do
     with {:ok, definition} <- normalize_json_fields(definition, json_fields(type)),
+         {:ok, definition} <- normalize_resource_uri(type, definition),
          {:ok, definition} <- normalize_prompt_arguments(type, definition),
          {:ok, definition} <- normalize_completion_ref(type, definition) do
       {:ok, definition}
     end
   end
+
+  defp normalize_resource_uri(:resource, %{uri: uri} = definition)
+       when is_binary(uri) and byte_size(uri) in 1..@max_identity_bytes do
+    case Output.normalize_uri(uri) do
+      {:ok, normalized} -> {:ok, Map.put(definition, :uri, normalized)}
+      :error -> {:error, {:invalid_definition, :uri}}
+    end
+  end
+
+  defp normalize_resource_uri(_type, definition), do: {:ok, definition}
 
   defp json_fields(:tool), do: [:input_schema, :output_schema, :annotations]
   defp json_fields(:resource), do: [:annotations]
@@ -1150,7 +1161,13 @@ defmodule AttestoMCP.Server.Registry do
   defp valid_optional_mime(value), do: valid_text(value, :mime_type)
 
   defp valid_uri(uri) when is_binary(uri) and byte_size(uri) in 1..@max_identity_bytes do
-    uri |> AttestoMCP.Server.Output.safe_uri?() |> bool_ok(:uri)
+    case Output.normalize_uri(uri) do
+      {:ok, normalized} ->
+        (Output.safe_uri?(uri) and Output.safe_uri?(normalized)) |> bool_ok(:uri)
+
+      :error ->
+        {:error, {:invalid_definition, :uri}}
+    end
   end
 
   defp valid_uri(_), do: {:error, {:invalid_definition, :uri}}

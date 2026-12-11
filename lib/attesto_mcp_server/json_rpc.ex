@@ -44,13 +44,14 @@ defmodule AttestoMCP.Server.JSONRPC do
         {:error, Error.parse(%{"reason" => "invalid_utf8"})}
 
       true ->
-        case Jason.decode(payload) do
+        case decode_strict_json(payload, max_depth) do
           {:ok, value} ->
-            if within_depth?(value, 0, max_depth),
-              do: validate(value),
-              else: {:error, Error.parse(%{"reason" => "message_too_deep"})}
+            validate(value)
 
-          {:error, _} ->
+          {:error, :message_too_deep} ->
+            {:error, Error.parse(%{"reason" => "message_too_deep"})}
+
+          {:error, :invalid_json} ->
             {:error, Error.parse()}
         end
     end
@@ -79,10 +80,11 @@ defmodule AttestoMCP.Server.JSONRPC do
 
   def recover_id(payload, opts) when is_binary(payload) do
     max_bytes = configured_decode_max_bytes(Keyword.get(opts, :max_bytes, 1_000_000))
+    max_depth = Keyword.get(opts, :max_depth, 64)
 
     with true <- byte_size(payload) <= max_bytes,
          true <- String.valid?(payload),
-         {:ok, %{"id" => id}} <- Jason.decode(payload),
+         {:ok, %{"id" => id}} <- decode_strict_json(payload, max_depth),
          true <- valid_recoverable_id?(id) do
       id
     else
@@ -283,6 +285,76 @@ defmodule AttestoMCP.Server.JSONRPC do
   @spec response(term(), term()) :: map()
   def response(id, result), do: %{"jsonrpc" => "2.0", "id" => id, "result" => result}
   def error_response(id, %Error{} = error), do: Error.json(error, id)
+
+  # Single-pass strict JSON decode (RFC 8259 §4): rejects duplicate object
+  # member names at any nesting depth and enforces the container depth bound
+  # during decoding so the envelope and params cannot be interpreted differently
+  # by an upstream parser.
+  defp decode_strict_json(payload, max_depth)
+       when is_binary(payload) and is_integer(max_depth) and max_depth >= 0 do
+    container_limit = max_depth + 1
+
+    decoders = [
+      array_start: &json_container_start(:array, &1, container_limit),
+      array_push: &json_array_push/2,
+      array_finish: &json_array_finish/2,
+      object_start: &json_container_start(:object, &1, container_limit),
+      object_push: &json_object_push/3,
+      object_finish: &json_object_finish/2
+    ]
+
+    case JSON.decode(payload, nil, decoders) do
+      {value, nil, ""} ->
+        if within_depth?(value, 0, max_depth),
+          do: {:ok, value},
+          else: {:error, :message_too_deep}
+
+      _other ->
+        {:error, :invalid_json}
+    end
+  rescue
+    _error -> {:error, :invalid_json}
+  catch
+    :throw, :message_too_deep -> {:error, :message_too_deep}
+    _kind, _reason -> {:error, :invalid_json}
+  end
+
+  defp decode_strict_json(_payload, _max_depth), do: {:error, :message_too_deep}
+
+  defp json_container_start(kind, old_acc, container_limit) do
+    depth = json_container_depth(old_acc) + 1
+
+    if depth > container_limit do
+      throw(:message_too_deep)
+    end
+
+    value = if kind == :object, do: %{}, else: []
+    {:json_rpc_container, depth, kind, value}
+  end
+
+  defp json_container_depth(nil), do: 0
+  defp json_container_depth({:json_rpc_container, depth, _kind, _value}), do: depth
+  defp json_container_depth(_other), do: throw(:invalid_json)
+
+  defp json_array_push(value, {:json_rpc_container, depth, :array, values}) do
+    {:json_rpc_container, depth, :array, [value | values]}
+  end
+
+  defp json_array_finish({:json_rpc_container, _depth, :array, values}, old_acc) do
+    {Enum.reverse(values), old_acc}
+  end
+
+  defp json_object_push(key, value, {:json_rpc_container, depth, :object, object}) do
+    if Map.has_key?(object, key) do
+      throw(:duplicate_member)
+    end
+
+    {:json_rpc_container, depth, :object, Map.put(object, key, value)}
+  end
+
+  defp json_object_finish({:json_rpc_container, _depth, :object, object}, old_acc) do
+    {object, old_acc}
+  end
 
   defp within_depth?(_value, depth, max_depth) when depth > max_depth, do: false
 

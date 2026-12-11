@@ -128,10 +128,26 @@ defmodule AttestoMCP.Server.JSONRPCTest do
   end
 
   @tag :t24
-  test "documents deterministic duplicate-member handling" do
-    assert {:ok, %{params: %{"value" => 1}}} =
-             JSONRPC.decode(
-               ~s({"jsonrpc":"2.0","id":1,"method":"ping","params":{"value":1,"value":2}})
-             )
+  test "rejects duplicate member names at any depth with a JSON-RPC parse error" do
+    duplicate_payloads = [
+      ~s({"jsonrpc":"2.0","id":1,"method":"tools/list","method":"tools/call"}),
+      ~s({"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}),
+      ~s({"jsonrpc":"2.0","id":1,"method":"tools/list","\\u006dethod":"tools/call"}),
+      ~s({"jsonrpc":"2.0","id":1,"method":"ping","params":{"value":1,"value":2}}),
+      ~s({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"items":[{"k":1,"k":2}]}}}),
+      ~s({"jsonrpc":"2.0","id":1,"result":{"ok":true,"ok":false}})
+    ]
+
+    for payload <- duplicate_payloads do
+      assert {:error, %Error{code: -32700, message: "Parse error", data: nil}} =
+               JSONRPC.decode(payload)
+
+      assert JSONRPC.recover_id(payload) == nil
+    end
+
+    # Distinct case-variant member names are not duplicates under RFC 8259.
+    assert {:ok,
+            %{kind: :request, id: 1, method: "ping", extensions: %{"Method" => "tools/call"}}} =
+             JSONRPC.decode(~s({"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call"}))
   end
 end

@@ -230,9 +230,18 @@ defmodule AttestoMCP.Server.SessionStore.ETS do
           # move last_seen backwards.
           effective_now = max(now, System.system_time(:millisecond))
 
-          if expired?(record, effective_now),
-            do: :delete,
-            else: {:ok, Map.put(record, "last_seen_ms", max(record["last_seen_ms"], now))}
+          cond do
+            expired?(record, effective_now) ->
+              :delete
+
+            Session.decodable_bindings?(record) ->
+              {:ok, Map.put(record, "last_seen_ms", max(record["last_seen_ms"], now))}
+
+            true ->
+              # Preserve records whose bindings this node cannot decode without
+              # deleting or rewriting them; they expire on their own TTL.
+              :preserve
+          end
       end
     end)
   end

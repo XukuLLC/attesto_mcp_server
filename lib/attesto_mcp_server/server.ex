@@ -364,6 +364,8 @@ defmodule AttestoMCP.Server do
                      |> Map.put(:telemetry_metadata, runtime.opts[:telemetry_metadata])
                      |> Map.put(:exception_reporter, runtime.opts[:exception_reporter])
 
+                   Telemetry.clear_reported_exception()
+
                    result =
                      try do
                        with :ok <-
@@ -385,14 +387,16 @@ defmodule AttestoMCP.Server do
                        end
                      catch
                        kind, reason ->
-                         Telemetry.report_exception(
-                           runtime.opts[:exception_reporter],
-                           :request,
-                           kind,
-                           reason,
-                           __STACKTRACE__,
-                           request_metadata
-                         )
+                         unless Telemetry.consume_exception_reported?(kind, reason) do
+                           Telemetry.report_exception(
+                             runtime.opts[:exception_reporter],
+                             :request,
+                             kind,
+                             reason,
+                             __STACKTRACE__,
+                             request_metadata
+                           )
+                         end
 
                          {:error,
                           Error.internal(%{
@@ -1332,9 +1336,9 @@ defmodule AttestoMCP.Server do
          :ok <- validate_client_request_revision(session.version, method, params),
          true <- supports_client_request?(method, params, client_capability),
          :ok <- validate_client_request(method, params, session.version, state.opts),
-         {:ok, _stream_ref, stream} <-
-           newest_live_legacy_stream(
-             state.legacy_streams,
+         {:ok, _stream_ref, stream, state} <-
+           select_newest_live_legacy_stream(
+             state,
              session_id,
              %{"method" => method, "params" => params}
            ) do
@@ -1382,6 +1386,9 @@ defmodule AttestoMCP.Server do
         {:reply, {:error, :session_store_unavailable}, state}
 
       :stream_not_ready ->
+        {:reply, {:error, :not_ready}, state}
+
+      {:stream_not_ready, state} ->
         {:reply, {:error, :not_ready}, state}
 
       _ ->
@@ -1432,8 +1439,15 @@ defmodule AttestoMCP.Server do
             end)
 
           case result do
-            {:ok, _session} -> {:reply, :ok, state}
-            {:error, reason} -> {:reply, {:error, reason}, state}
+            {:ok, _session} ->
+              {:reply, :ok, state}
+
+            {:error, reason}
+            when reason in [:unknown_record_version, :binding_unavailable, :invalid_binding] ->
+              {:reply, {:error, :not_found}, state}
+
+            {:error, reason} ->
+              {:reply, {:error, reason}, state}
           end
         else
           {:error, reason} -> {:reply, {:error, reason}, state}
@@ -1569,36 +1583,40 @@ defmodule AttestoMCP.Server do
   end
 
   def handle_call({:new_session, principal, tenant, session_opts}, _from, state) do
-    case Options.session_timeouts(session_opts, state.opts) do
-      {:ok, absolute_timeout, idle_timeout} ->
-        with :ok <- Session.validate_binding(principal),
-             :ok <- Session.validate_binding(tenant) do
-          session =
-            Session.new(principal, tenant,
-              absolute_timeout: absolute_timeout,
-              idle_timeout: idle_timeout
-            )
-
-          case save_new_session(state, session) do
-            :ok ->
-              state_telemetry(
-                state,
-                [:session, :open],
-                %{count: 1},
-                %{transport: :core, outcome: :ok}
+    if Session.nil_principal?(principal) do
+      {:reply, {:error, :nil_principal}, state}
+    else
+      case Options.session_timeouts(session_opts, state.opts) do
+        {:ok, absolute_timeout, idle_timeout} ->
+          with :ok <- Session.validate_binding(principal),
+               :ok <- Session.validate_binding(tenant) do
+            session =
+              Session.new(principal, tenant,
+                absolute_timeout: absolute_timeout,
+                idle_timeout: idle_timeout
               )
 
-              {:reply, {:ok, session}, state}
+            case save_new_session(state, session) do
+              :ok ->
+                state_telemetry(
+                  state,
+                  [:session, :open],
+                  %{count: 1},
+                  %{transport: :core, outcome: :ok}
+                )
 
-            {:error, reason} ->
-              {:reply, {:error, reason}, state}
+                {:reply, {:ok, session}, state}
+
+              {:error, reason} ->
+                {:reply, {:error, reason}, state}
+            end
+          else
+            {:error, reason} -> {:reply, {:error, reason}, state}
           end
-        else
-          {:error, reason} -> {:reply, {:error, reason}, state}
-        end
 
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
+        {:error, reason} ->
+          {:reply, {:error, reason}, state}
+      end
     end
   end
 
@@ -1623,11 +1641,20 @@ defmodule AttestoMCP.Server do
     case update_session(state, id, fn session ->
            {:ok, %{Session.touch(session) | initialized: true}}
          end) do
-      {:ok, _session} -> {:reply, :ok, state}
-      {:error, :not_found} -> {:reply, :ok, state}
-      {:error, :unknown_record_version} -> {:reply, :ok, state}
-      {:error, :binding_unavailable} -> {:reply, :ok, state}
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:ok, _session} ->
+        {:reply, :ok, state}
+
+      {:error, :not_found} ->
+        {:reply, :ok, state}
+
+      {:error, :unknown_record_version} ->
+        {:reply, :ok, state}
+
+      {:error, reason} when reason in [:binding_unavailable, :invalid_binding] ->
+        {:reply, :ok, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -1665,7 +1692,7 @@ defmodule AttestoMCP.Server do
         # ordinary ownership lookups never take this branch.
         delete_loaded_session(state, id, false)
 
-      {:error, :binding_unavailable} ->
+      {:error, reason} when reason in [:binding_unavailable, :invalid_binding] ->
         # Explicit deletion remains idempotent and intentionally destructive,
         # even when this node cannot restore the persisted binding.
         delete_loaded_session(state, id, false)
@@ -2856,7 +2883,7 @@ defmodule AttestoMCP.Server do
         # node. It is unavailable to this node, but must remain durable.
         {:error, :not_found}
 
-      {:error, :binding_unavailable} ->
+      {:error, reason} when reason in [:binding_unavailable, :invalid_binding] ->
         {:error, :not_found}
 
       {:error, :session_store_unavailable} ->
@@ -2925,7 +2952,7 @@ defmodule AttestoMCP.Server do
         # deletion merely because this node cannot deserialize it yet.
         {{:error, :not_found}, state}
 
-      {:error, :binding_unavailable} ->
+      {:error, reason} when reason in [:binding_unavailable, :invalid_binding] ->
         {{:error, :not_found}, state}
 
       {:error, :session_store_unavailable} ->
@@ -2953,6 +2980,9 @@ defmodule AttestoMCP.Server do
 
           {:error, :binding_unavailable} ->
             {:error, :binding_unavailable}
+
+          {:error, :invalid_binding} ->
+            {:error, :invalid_binding}
 
           {:error, _reason} ->
             {:error, :invalid_session_record}
@@ -3035,6 +3065,7 @@ defmodule AttestoMCP.Server do
           {:ok, _session} -> session_store_unavailable(state, :update)
           {:error, :unknown_record_version} -> {:error, :unknown_record_version}
           {:error, :binding_unavailable} -> {:error, :binding_unavailable}
+          {:error, :invalid_binding} -> {:error, :invalid_binding}
           {:error, _reason} -> session_store_unavailable(state, :update)
         end
 
@@ -3074,8 +3105,8 @@ defmodule AttestoMCP.Server do
           # the adapter must not interpret it as a deletion request.
           {:error, {:server_session_update, semantic_error_ref, :unknown_record_version}}
 
-        {:error, :binding_unavailable} ->
-          {:error, {:server_session_update, semantic_error_ref, :binding_unavailable}}
+        {:error, reason} when reason in [:binding_unavailable, :invalid_binding] ->
+          {:error, {:server_session_update, semantic_error_ref, reason}}
 
         {:error, _reason} ->
           :delete
@@ -3100,7 +3131,7 @@ defmodule AttestoMCP.Server do
           {:error, :unknown_record_version} ->
             {:error, :not_found}
 
-          {:error, :binding_unavailable} ->
+          {:error, reason} when reason in [:binding_unavailable, :invalid_binding] ->
             {:error, :not_found}
 
           _ ->
@@ -3136,10 +3167,11 @@ defmodule AttestoMCP.Server do
               {:error, :unknown_record_version} ->
                 {:ok, record}
 
-              {:error, :binding_unavailable} ->
-                # A binding may refer to an atom that is intentionally not
-                # loaded on this node. Keep the durable record for a node
-                # that can resolve it; it is not malformed data.
+              {:error, reason} when reason in [:binding_unavailable, :invalid_binding] ->
+                # A binding may refer to an atom absent on this node or a
+                # legacy struct-encoded binding from an earlier release. Keep
+                # the durable record for peer nodes until it expires on its
+                # own TTL.
                 {:ok, record}
 
               {:ok, %{id: ^id} = session} ->
@@ -3703,19 +3735,36 @@ defmodule AttestoMCP.Server do
     end
   end
 
-  defp newest_live_legacy_stream(streams, session_id, request) do
-    case streams
-         |> Enum.filter(fn {_ref, stream} ->
-           stream.session_id == session_id and Process.alive?(stream.sink) and
-             legacy_authorized?(stream, request, [[]], nil)
-         end)
-         |> Enum.max_by(
-           fn {_ref, stream} -> stream.opened_sequence end,
-           fn -> nil end
-         ) do
-      nil -> :stream_not_ready
-      {stream_ref, stream} -> {:ok, stream_ref, stream}
+  defp select_newest_live_legacy_stream(state, session_id, request) do
+    candidates =
+      state.legacy_streams
+      |> Enum.filter(fn {_ref, stream} ->
+        stream.session_id == session_id and Process.alive?(stream.sink)
+      end)
+      |> Enum.sort_by(fn {_ref, stream} -> stream.opened_sequence end, :desc)
+
+    Enum.reduce_while(candidates, {:stream_not_ready, state}, fn {stream_ref, stream},
+                                                                 {_result, acc} ->
+      case legacy_authorization_status(stream, request, [[]], nil) do
+        :allowed ->
+          {:halt, {:ok, stream_ref, stream, acc}}
+
+        :owner_denied ->
+          {:cont, {:stream_not_ready, close_legacy_stream_entry(acc, stream_ref, :unauthorized)}}
+
+        :skipped ->
+          {:cont, {:stream_not_ready, acc}}
+      end
+    end)
+  end
+
+  defp close_legacy_stream_entry(state, stream_ref, reason) do
+    case state.legacy_streams[stream_ref] do
+      %{sink: sink} -> send(sink, {:mcp_legacy_close, stream_ref, reason})
+      _ -> :ok
     end
+
+    remove_legacy_stream(state, stream_ref)
   end
 
   defp close_legacy_streams_for_session(state, session_id, reason) do
@@ -3753,18 +3802,13 @@ defmodule AttestoMCP.Server do
         case load_session(acc, session_id) do
           {:ok, session} ->
             if Session.valid?(session) and legacy_event_allowed?(event, session) do
-              case Enum.find(streams, fn {_ref, stream} ->
-                     Process.alive?(stream.sink) and
-                       legacy_authorized?(
-                         stream,
-                         event,
-                         required_scope_sets,
-                         notification_authorizer
-                       )
-                   end) do
-                {stream_ref, _stream} -> send_legacy_stream(acc, stream_ref, event)
-                nil -> acc
-              end
+              deliver_legacy_session_event(
+                acc,
+                streams,
+                event,
+                required_scope_sets,
+                notification_authorizer
+              )
             else
               if Session.valid?(session),
                 do: acc,
@@ -3779,9 +3823,9 @@ defmodule AttestoMCP.Server do
             # decide whether the session is valid or expired.
             acc
 
-          {:error, :binding_unavailable} ->
-            # Keep the durable row and its live stream for a node that can
-            # resolve the persisted binding.
+          {:error, reason} when reason in [:binding_unavailable, :invalid_binding] ->
+            # Keep the durable row and its live stream for peer nodes until the
+            # record expires on its own TTL.
             acc
 
           {:error, :invalid_session_record} ->
@@ -3836,27 +3880,73 @@ defmodule AttestoMCP.Server do
     end
   end
 
-  defp legacy_authorized?(stream, event, required_scope_sets, notification_authorizer)
+  defp deliver_legacy_session_event(
+         state,
+         streams,
+         event,
+         required_scope_sets,
+         notification_authorizer
+       ) do
+    Enum.reduce_while(streams, state, fn {stream_ref, stream}, acc ->
+      if Process.alive?(stream.sink) do
+        case legacy_authorization_status(
+               stream,
+               event,
+               required_scope_sets,
+               notification_authorizer
+             ) do
+          :allowed ->
+            {:halt, send_legacy_stream(acc, stream_ref, event)}
+
+          :owner_denied ->
+            {:cont, close_legacy_stream_entry(acc, stream_ref, :unauthorized)}
+
+          :skipped ->
+            {:cont, acc}
+        end
+      else
+        {:cont, acc}
+      end
+    end)
+  end
+
+  defp legacy_authorization_status(stream, event, required_scope_sets, notification_authorizer)
        when is_map(stream) do
-    required_scopes = List.first(required_scope_sets) || []
+    if ScopePolicy.scope_sets_grant?(required_scope_sets, stream[:scopes] || []) do
+      required_scopes = List.first(required_scope_sets) || []
 
-    context = %{
-      principal: stream.principal,
-      tenant: stream.tenant,
-      event: event,
-      required_scopes: required_scopes,
-      required_scope_sets: required_scope_sets
-    }
+      context = %{
+        principal: stream.principal,
+        tenant: stream.tenant,
+        event: event,
+        required_scopes: required_scopes,
+        required_scope_sets: required_scope_sets
+      }
 
-    ScopePolicy.scope_sets_grant?(required_scope_sets, stream[:scopes] || []) and
-      [stream[:authorize], notification_authorizer]
-      |> Enum.filter(&is_function(&1, 1))
-      |> Enum.all?(&(&1.(context) == true))
+      cond do
+        not invoke_legacy_authorizer(stream[:authorize], context) ->
+          :owner_denied
+
+        not invoke_legacy_authorizer(notification_authorizer, context) ->
+          :skipped
+
+        true ->
+          :allowed
+      end
+    else
+      :skipped
+    end
+  end
+
+  defp invoke_legacy_authorizer(authorizer, context) when is_function(authorizer, 1) do
+    authorizer.(context) == true
   rescue
     _ -> false
   catch
     _, _ -> false
   end
+
+  defp invoke_legacy_authorizer(_authorizer, _context), do: true
 
   defp legacy_event_required_scope_sets(
          %{"method" => "notifications/resources/updated"},
@@ -3894,42 +3984,48 @@ defmodule AttestoMCP.Server do
       %{source: :resource_notification}
     )
 
-    resources =
-      state.definitions
-      |> Map.get(:resource, %{})
-      |> Map.values()
-      |> Enum.sort_by(& &1[:identity])
-
-    case Enum.find(resources, &(&1[:uri] == uri)) do
-      definition when is_map(definition) ->
-        definition_scope_sets(definition)
-
-      nil ->
-        templates =
+    case Output.normalize_uri(uri) do
+      {:ok, normalized_uri} ->
+        resources =
           state.definitions
-          |> Map.get(:template, %{})
+          |> Map.get(:resource, %{})
           |> Map.values()
           |> Enum.sort_by(& &1[:identity])
 
-        {result, _budget} =
-          Enum.reduce_while(
-            templates,
-            {{:ok, [[]]}, UriTemplate.new_budget()},
-            fn definition, {_result, budget} ->
-              case UriTemplate.match(definition[:uri_template], uri, budget) do
-                {:ok, _params, budget} ->
-                  {:halt, {definition_scope_sets(definition), budget}}
+        case Enum.find(resources, &(&1[:uri] == normalized_uri)) do
+          definition when is_map(definition) ->
+            definition_scope_sets(definition)
 
-                {:error, budget} ->
-                  {:cont, {{:ok, [[]]}, budget}}
+          nil ->
+            templates =
+              state.definitions
+              |> Map.get(:template, %{})
+              |> Map.values()
+              |> Enum.sort_by(& &1[:identity])
 
-                {:exhausted, budget} ->
-                  {:halt, {{:error, :template_match_budget_exhausted}, budget}}
-              end
-            end
-          )
+            {result, _budget} =
+              Enum.reduce_while(
+                templates,
+                {{:ok, [[]]}, UriTemplate.new_budget()},
+                fn definition, {_result, budget} ->
+                  case UriTemplate.match(definition[:uri_template], normalized_uri, budget) do
+                    {:ok, _params, budget} ->
+                      {:halt, {definition_scope_sets(definition), budget}}
 
-        result
+                    {:error, budget} ->
+                      {:cont, {{:ok, [[]]}, budget}}
+
+                    {:exhausted, budget} ->
+                      {:halt, {{:error, :template_match_budget_exhausted}, budget}}
+                  end
+                end
+              )
+
+            result
+        end
+
+      :error ->
+        :error
     end
   rescue
     _ -> :error
@@ -5674,51 +5770,40 @@ defmodule AttestoMCP.Server do
     _ -> {:error, Error.invalid_params(%{"reason" => "unknown_tool", "name" => name})}
   end
 
-  defp authorize_selected_resource(registry, uri, context, opts, era) do
-    cond do
-      not is_binary(uri) or not safe_uri?(uri) ->
+  defp authorize_selected_resource(registry, uri, normalized_uri, context, opts, era) do
+    selected_policy? = is_function(Keyword.get(opts, :definition_authorizer), 1)
+
+    case resource_candidate(registry, normalized_uri, context, selected_policy?) do
+      {:ok, nil} when selected_policy? ->
+        {:error, unknown_resource_error(uri, era)}
+
+      {:ok, nil} ->
         {:ok, :none}
 
-      true ->
-        selected_policy? = is_function(Keyword.get(opts, :definition_authorizer), 1)
+      {:ok, {resource, _template_params} = selected} when selected_policy? ->
+        if definition_visible?(resource, context, opts),
+          do: {:ok, selected},
+          else: {:error, unknown_resource_error(uri, era)}
 
-        case resource_candidate(registry, uri, context, selected_policy?) do
-          {:ok, nil} when selected_policy? ->
-            {:error, unknown_resource_error(uri, era)}
+      {:ok, selected} ->
+        {:ok, selected}
 
-          {:ok, nil} ->
-            {:ok, :none}
+      {:error, :template_match_budget_exhausted} ->
+        UriTemplate.report_budget_exhausted(:resource_read)
 
-          {:ok, {resource, _template_params} = selected} when selected_policy? ->
-            if definition_visible?(resource, context, opts),
-              do: {:ok, selected},
-              else: {:error, unknown_resource_error(uri, era)}
-
-          {:ok, selected} ->
-            {:ok, selected}
-
-          {:error, :template_match_budget_exhausted} ->
-            UriTemplate.report_budget_exhausted(:resource_read)
-
-            {:error,
-             Error.internal(%{
-               "reason" => "uri_template_match_budget_exhausted",
-               "type" => "resource_match_limit"
-             })}
-        end
+        {:error,
+         Error.internal(%{
+           "reason" => "uri_template_match_budget_exhausted",
+           "type" => "resource_match_limit"
+         })}
     end
   rescue
     _ -> {:error, unknown_resource_error(uri, era)}
   end
 
   defp resource_candidate(registry, uri, context, selected_policy?) do
-    case Enum.find(Registry.candidates(registry, :resource, uri), fn resource ->
-           selected_policy? or visible?(resource, context)
-         end) do
-      resource when is_map(resource) ->
-        {:ok, {resource, %{}}}
-
-      nil ->
+    case Registry.candidates(registry, :resource, uri) do
+      [] ->
         find_resource_template(
           Registry.list(registry, :template),
           uri,
@@ -5726,6 +5811,14 @@ defmodule AttestoMCP.Server do
           selected_policy?,
           UriTemplate.new_budget()
         )
+
+      candidates ->
+        case Enum.find(candidates, fn resource ->
+               selected_policy? or visible?(resource, context)
+             end) do
+          resource when is_map(resource) -> {:ok, {resource, %{}}}
+          nil -> {:ok, nil}
+        end
     end
   end
 
@@ -5901,9 +5994,9 @@ defmodule AttestoMCP.Server do
     salient = Retry.salient(params)
     operation = %{"resource" => uri}
 
-    with true <- is_binary(uri) and safe_uri?(uri),
+    with {:ok, normalized_uri} <- normalize_safe_uri(uri),
          {:ok, selected_definition} <-
-           authorize_selected_resource(runtime.registry, uri, context, opts, era),
+           authorize_selected_resource(runtime.registry, uri, normalized_uri, context, opts, era),
          {:ok, state_payload} <-
            Retry.verify(
              params,
@@ -5928,7 +6021,7 @@ defmodule AttestoMCP.Server do
         list_options(runtime.opts, opts)
       )
     else
-      false ->
+      :error ->
         {:error, Error.invalid_params(%{"reason" => "unsafe_resource_uri"})}
 
       {:missing_inputs, payload, requests} ->
@@ -6757,6 +6850,18 @@ defmodule AttestoMCP.Server do
   end
 
   defp safe_uri?(uri), do: Output.safe_uri?(uri)
+
+  defp normalize_safe_uri(uri) when is_binary(uri) do
+    with true <- safe_uri?(uri),
+         {:ok, normalized} <- Output.normalize_uri(uri),
+         true <- safe_uri?(normalized) do
+      {:ok, normalized}
+    else
+      _ -> :error
+    end
+  end
+
+  defp normalize_safe_uri(_uri), do: :error
 
   defp capabilities(opts, extension_support, era) do
     base = opts[:capabilities] || %{}

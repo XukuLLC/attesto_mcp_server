@@ -112,20 +112,43 @@ replacements do not advance the revision or emit catalog invalidations.
 ## Runtime floor
 
 Every outbound TLS connection a host makes alongside this package, such as
-authorization-server metadata and JWKS fetches, rides Erlang/OTP `ssl`. Two 2026 OTP advisories
-let a TLS client skip server authentication: CVE-2026-55953 (TLS 1.2 and DTLS
-client accepts an unoffered anonymous cipher suite; fixed in OTP 27.3.4.15,
-28.5.0.4, 29.0.4) and CVE-2026-89422 (TLS 1.3 client skips server
+authorization-server metadata and JWKS fetches, rides Erlang/OTP `ssl`, and any
+TLS termination or client-certificate verification on the BEAM node uses
+Erlang/OTP `ssl`, `public_key`, and `inet_drv`. Earlier 2026 OTP advisories
+allowed a TLS client to skip server authentication: CVE-2026-55953 (TLS 1.2 and
+DTLS client accepts an unoffered anonymous cipher suite; fixed in OTP
+27.3.4.15, 28.5.0.4, 29.0.4) and CVE-2026-89422 (TLS 1.3 client skips server
 authentication on an unsolicited `pre_shared_key` extension; fixed in OTP
-27.3.4.18, 28.5.0.7, 29.1.1). Run this package on OTP 27.3.4.19, 28.5.0.8, or
-29.1.2 or later, which also carry the October 2026 `ssl` and `inets` fixes.
-OTP 26 has received no security patches since OTP 29.0 shipped.
+27.3.4.18, 28.5.0.7, 29.1.1). Five December 2026 OTP advisories are fixed in
+OTP 27.3.4.21, 28.5.0.10, and 29.2: CVE-2026-129343 (`public_key`
+`pkix_path_validation` computes permitted name-constraint subtree intersections
+wrongly, letting a leaf certificate carry a `dNSName`, URI, or `rfc822Name`
+disallowed by a subordinate CA, affecting every caller of
+`:public_key.pkix_path_validation` including TLS client-certificate
+verification), CVE-2026-130425 (`public_key` reads the signature algorithm for
+certificates, CRLs, and OCSP responses from the outer unsigned
+`signatureAlgorithm` field without comparing it with the signed field or issuer
+key for EdDSA, ML-DSA, and SLH-DSA issuers), CVE-2026-123639 (`ssl` performs a
+quadratic number of signature verifications when building candidate paths from
+unordered or extra peer certificates before a trust decision, affecting TLS
+clients contacting a hostile server and servers requesting client
+certificates), CVE-2026-128875 (heap buffer overflow in `inet_drv` TCP packet
+parsing with `{read_ahead, false}` and `asn1`/`line`/`http` packet modes; no
+fix exists for OTP 26), and CVE-2026-133565 (`{packet, 4}` length wrap exposes
+VM memory when `packet_size` is near `UINT_MAX`). Run this package on OTP
+27.3.4.21, 28.5.0.10, or 29.2 or later, which also carry the October 2026 `ssl`
+and `inets` fixes. OTP 26 has received no security patches since OTP 29.0
+shipped.
+
+When hosting the Plug over Bandit, use Bandit `>= 1.14.1` (`>= 1.14.1 and < 2.0.0`)
+so HTTP/2 request bodies are accumulated into a single binary instead of
+retaining per-frame chunks across small DATA frames (GHSA-pxjf-g536-7r93).
 
 ## Post-quantum deployment posture
 
-For new HTTP deployments, prefer a fully patched OTP 29 runtime linked to
-OpenSSL 3.5 or later and RFC 10024 hybrid TLS. The server inherits registered
-signature handling and policy from `attesto`; it defines no MCP-specific key or
-signature format. RFC 9964 ML-DSA remains opt-in and outside the FAPI 2.0
-allowlist. See the core
+For new HTTP deployments, prefer a fully patched runtime on OTP 28.5 or later
+linked to OpenSSL 3.5 or later and RFC 10024 hybrid TLS. The server inherits
+registered signature handling and policy from `attesto`; it defines no
+MCP-specific key or signature format. RFC 9964 ML-DSA remains opt-in and
+outside the FAPI 2.0 allowlist. See the core
 [post-quantum deployment guide](https://github.com/XukuLLC/attesto/blob/main/guides/post_quantum.md).

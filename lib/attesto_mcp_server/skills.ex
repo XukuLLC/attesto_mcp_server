@@ -10,6 +10,32 @@ defmodule AttestoMCP.Server.Skills do
   @max_frontmatter_key_bytes 1_024
   @digest_pattern ~r/\Asha256:[0-9a-f]{64}\z/
   @name_pattern ~r/\A[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\z/
+  @encoded_dot_or_slash_pattern ~r/%2[eEfF]/
+  @drive_letter_pattern ~r/\A[A-Za-z]:/
+  @windows_reserved_names MapSet.new([
+                            "CON",
+                            "PRN",
+                            "AUX",
+                            "NUL",
+                            "COM1",
+                            "COM2",
+                            "COM3",
+                            "COM4",
+                            "COM5",
+                            "COM6",
+                            "COM7",
+                            "COM8",
+                            "COM9",
+                            "LPT1",
+                            "LPT2",
+                            "LPT3",
+                            "LPT4",
+                            "LPT5",
+                            "LPT6",
+                            "LPT7",
+                            "LPT8",
+                            "LPT9"
+                          ])
   @standard_frontmatter_keys [
     "name",
     "description",
@@ -212,20 +238,25 @@ defmodule AttestoMCP.Server.Skills do
 
   defp valid_metadata?(_metadata), do: false
 
-  defp validate_skill_uri(uri, name) when is_binary(uri) and is_binary(name) do
+  defp validate_skill_uri("skill://" <> _ = uri, name) when is_binary(name) do
     root = String.replace_suffix(uri, "/SKILL.md", "")
+    root_body = String.replace_prefix(root, "skill://", "")
+    root_segments = String.split(root_body, "/", trim: false)
 
     cond do
       not String.ends_with?(uri, "/SKILL.md") ->
         {:error, :invalid_skill_uri}
 
-      root == uri or not Output.safe_uri?(uri) ->
+      root == uri or root_body == "" or not Output.safe_uri?(uri) ->
         {:error, :invalid_skill_uri}
 
       String.contains?(uri, ["?", "#", "\\"]) ->
         {:error, :invalid_skill_uri}
 
-      root |> String.split("/", trim: true) |> List.last() != name ->
+      Enum.any?(root_segments, &(&1 in ["", ".", ".."])) ->
+        {:error, :invalid_skill_uri}
+
+      List.last(root_segments) != name ->
         {:error, :skill_name_uri_mismatch}
 
       true ->
@@ -254,16 +285,39 @@ defmodule AttestoMCP.Server.Skills do
   defp normalize_files(_files), do: {:error, :invalid_skill_files}
 
   defp validate_path(path) when is_binary(path) do
-    segments = String.split(path, "/", trim: false)
-
-    if path != "" and path != "SKILL.md" and String.valid?(path) and
-         not String.starts_with?(path, "/") and not String.contains?(path, ["\\", "?", "#"]) and
-         Enum.all?(segments, &(&1 not in ["", ".", ".."])),
-       do: {:ok, path},
-       else: {:error, :invalid_skill_file_path}
+    if valid_relative_skill_path?(path),
+      do: {:ok, path},
+      else: {:error, :invalid_skill_file_path}
   end
 
   defp validate_path(_path), do: {:error, :invalid_skill_file_path}
+
+  defp valid_relative_skill_path?(path) when is_binary(path) do
+    segments = String.split(path, "/", trim: false)
+
+    path != "" and path != "SKILL.md" and String.valid?(path) and
+      not String.starts_with?(path, "/") and
+      not String.contains?(path, ["\\", "?", "#"]) and
+      not Regex.match?(@encoded_dot_or_slash_pattern, path) and
+      Enum.all?(segments, &valid_skill_path_segment?/1)
+  end
+
+  defp valid_skill_path_segment?(segment) do
+    segment not in ["", ".", ".."] and
+      not Regex.match?(@drive_letter_pattern, segment) and
+      not windows_reserved_name?(segment)
+  end
+
+  defp windows_reserved_name?(segment) do
+    base =
+      segment
+      |> String.split(".", parts: 2)
+      |> hd()
+      |> String.trim_trailing(" ")
+      |> String.upcase()
+
+    MapSet.member?(@windows_reserved_names, base)
+  end
 
   defp normalize_file(path, content) when is_binary(content),
     do: {:ok, content, inferred_mime_type(path)}
@@ -690,8 +744,7 @@ defmodule AttestoMCP.Server.Skills do
       String.starts_with?(uri, root <> "/") and Output.safe_uri?(uri) and
           not String.contains?(uri, ["?", "#", "\\"]) ->
         relative = String.replace_prefix(uri, root <> "/", "")
-        segments = String.split(relative, "/", trim: false)
-        Enum.all?(segments, &(&1 not in ["", ".", ".."]))
+        valid_relative_skill_path?(relative)
 
       true ->
         false

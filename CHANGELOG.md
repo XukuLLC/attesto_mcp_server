@@ -1,5 +1,160 @@
 # Changelog
 
+## [3.16.0] - 2026-12-10
+
+Requires `attesto >= 2.39.0 and < 3.0.0` and `attesto_mcp >= 2.15.0 and < 3.0.0`.
+
+### Security
+
+- `AttestoMCP.Server.Session.from_record/1` scans persisted session-binding
+  external-term bytes before calling `:erlang.binary_to_term/2` and rejects
+  every fun, pid, port, reference, compressed term, and map with an atom
+  `:__struct__` key. No struct is ever materialised from session-store bytes on
+  any decode path, and no atoms are created from persisted data.
+- Added an optional `:db_connection` dependency floor of `>= 2.10.3` so hosts
+  using SQL session stores pull the CVE-2026-133555 hardening release.
+- Jason requirement in `mix.exs` raised to `>= 1.4.1 and < 2.0.0` so the
+  1,024-digit integer literal limit is part of the package dependency floor.
+- Static resource URIs (at registration) and `resources/read` and resource
+  notification URIs (before static lookup and URI template matching) are now
+  normalized per RFC 3986 §6.2.2: percent-encoded unreserved characters are
+  decoded, remaining percent-encoding hex digits are uppercased, the scheme is
+  lowercased, and malformed percent-encoding is refused. Exact static matches
+  now shadow matching URI templates in both default mode and
+  `:selected_definition` mode even when the caller cannot access the static
+  resource, preventing percent-encoded spellings or default-mode visibility
+  filtering from falling through to a looser template handler.
+- Bandit requirement in `mix.exs`, documentation, examples, and `SECURITY.md`
+  raised to `>= 1.14.1 and < 2.0.0` so HTTP/2 hosts include the Bandit 1.14.1
+  fix for per-frame HTTP/2 request body accumulation (GHSA-pxjf-g536-7r93).
+- Recommended Erlang/OTP runtime floor and CI pins raised to OTP 27.3.4.21,
+  28.5.0.10, and 29.2 for the December 2026 `public_key`, `ssl`, and `inet_drv`
+  security releases (CVE-2026-129343, CVE-2026-130425, CVE-2026-123639,
+  CVE-2026-128875, and CVE-2026-133565).
+
+### Behavior change
+
+- Struct-bearing session bindings are converted at the `Session` boundary into
+  a struct-free canonical plain-data representation (`%{"$attesto_binding_v1" => ...}`)
+  before persistence and on ownership comparison:
+  - Before: `Session.to_record/1` encoded raw structs (including
+    `AttestoMCP.Server.InteractionOwner` and custom principal structs) directly
+    as Erlang external terms, and `Session.from_record/1` decoded those structs
+    back into `session.principal` and `session.tenant`.
+  - After: plain-data bindings (no atom `:__struct__` keys and not matching the
+    canonical envelope) keep the exact wire bytes of 3.15.1. Any binding
+    containing a struct (including HTTP `InteractionOwner` records and hosts
+    whose loaded principal is a struct without a `principal_binding` callback)
+    is encoded as struct-free plain data and compared through
+    `Session.same_principal?/2` and `Session.same_tenant?/2`. Restored
+    `%AttestoMCP.Server.Session{}` structs returned by `Session.from_record/1`
+    and `Server.get_session/4` hold that struct-free canonical form in
+    `session.principal` (and `session.tenant`) rather than the original struct;
+    handlers continue to receive the original loaded struct in
+    `context.principal` and `context.principal_binding`.
+- Rolling deploys between 3.15.1 and this release preserve durable records in
+  both directions without data loss:
+  - Before: a node unable to decode a record's binding as valid ETF treated the
+    record as structurally invalid and deleted it on lookup or update.
+  - After: when a new node reads a 3.15.1 session record whose binding contains
+    a raw struct (such as a 3.15.1 HTTP `InteractionOwner` record or a stdio
+    struct principal), it returns neutral not-found (HTTP `404` so the client
+    re-initializes per the MCP Streamable HTTP transport specification) and
+    neither deletes nor rewrites the stored row; the row remains intact for
+    3.15.1 peers and expires on its own TTL. Plain-data 3.15.1 records remain
+    byte-compatible and continue working across nodes. When a 3.15.1 node reads
+    a struct-bearing record written by a new node, it decodes the plain-data
+    canonical map without error, returns not-found on the binding mismatch, and
+    leaves the row intact without deleting or corrupting it.
+- Registered Agent Skill URIs are now restricted to the `skill://` scheme with
+  non-empty, non-dot root path segments, and supporting skill file paths (both
+  in `register_skill/3` / `skill_registrations/2` and direct `:skill` manifest
+  registrations) now refuse percent-encoded `.` or `/` (`%2e`, `%2f` in any
+  case), backslashes, Windows drive letters, and Windows reserved device names
+  (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without
+  extensions). Before: skill URIs using other schemes (such as `file:///` or
+  `https://`) and supporting paths containing `%2e`, `%2f`, drive letters, or
+  Windows device names registered. After: non-`skill://` URIs return
+  `{:error, :invalid_skill_uri}` and disallowed supporting paths return
+  `{:error, :invalid_skill_file_path}` (or `{:error, {:invalid_definition, :resources}}`
+  for direct manifest entries).
+- MCP App CSP domain entries (`connectDomains`, `resourceDomains`,
+  `frameDomains`, and `baseUriDomains`) are now validated as origins with scheme
+  `https` or `wss`, a valid host (with an optional leading `*.` wildcard label
+  only), and an optional port, per the MCP Apps extension CSP metadata
+  specification. Before: any non-empty single-line string (such as `"*"`,
+  `"data:"`, `"'unsafe-inline'"`, or semicolon-bearing directives) registered.
+  After: invalid entries are refused at registration with
+  `{:error, {:invalid_app_csp, field}}` from `register_app/4` and
+  `app_registrations/3`, and with an `ArgumentError` naming the field from
+  `app_registrations!/3`.
+- Session-bound legacy `GET` SSE streams now close at the captured access
+  token's `exp` claim (via `DeadlineLoop`) and on failed per-delivery token
+  reauthorization, releasing their session stream slot. Before: a legacy `GET`
+  stream stayed open, silent, and occupying a session stream slot after its
+  captured token expired or was revoked. After: the stream terminates when the
+  captured token expires or fails delivery reauthorization, matching the
+  modern `subscriptions/listen` stream closing behavior.
+- Session creation and resumption now refuse requests whose resolved principal
+  binding is `nil` (for example, when a host `:verify` callback returns claims
+  without `sub` and `client_id` alongside a host `:principal` callback
+  returning `{:ok, nil}`). Before: `initialize` created a session bound to a
+  `nil` principal and a second token through the same callbacks resumed that
+  session; `AttestoMCP.Server.new_session/4` accepted `nil` principals and
+  `AttestoMCP.Server.Session.same_principal?/2` matched `nil == nil`. After:
+  HTTP session creation (`initialize`) and resumption (POST, GET, DELETE)
+  return HTTP `403` `"forbidden"` matching other mount authorization failures,
+  `Server.new_session/4` returns `{:error, :nil_principal}`, and
+  `Session.same_principal?/2` returns `false` for `nil` principal bindings.
+- `AttestoMCP.Server.JSONRPC.decode/2` and `recover_id/2` now refuse JSON-RPC
+  messages containing duplicate object member names at any depth of the
+  envelope or `params` (RFC 8259 §4). Before: the decoder kept the first value
+  for a repeated member name. After: duplicate member names return the standard
+  JSON-RPC `-32700` parse error (`Error.parse/0`), and `recover_id/2` returns
+  `nil`.
+- `AttestoMCP.Server.Schema` now bounds `$ref` and `$dynamicRef` expansion at
+  both compile time and validation time. Before: an acyclic `$defs` doubling
+  chain that stayed within the 500-node cap compiled, passed tool registration,
+  and spent up to the 5-second validation timeout on every `tools/call`. After:
+  schema compilation rejects schemas whose worst-case reference expansion
+  exceeds 500 hops with `{:error, :schema_too_complex}` (refusing them at
+  registration before caching), and each instance validation stops with
+  `{:error, :ref_resolution_limit}` after 2,000 runtime `$ref`/`$dynamicRef`
+  resolutions.
+
+### Fixed
+
+- The opt-in `:exception_reporter` callback is now invoked once per handler
+  exception (with `source: :handler`) instead of reporting the same exception a
+  second time with `source: :request` when the outer request worker catches the
+  re-raised failure.
+- `AttestoMCP.Server.Plug` now validates `Mcp-Session-Id` against the server's
+  32-character unpadded base64url session ID format (24 random bytes, RFC 4648
+  §5) before performing any session-store lookup on POST, GET, and DELETE.
+  Malformed session IDs return the same `404` response as an unknown session
+  without touching the configured `SessionStore`.
+- `AttestoMCP.Server.Stdio` now compacts buffered one-byte reads into 1 KiB
+  binary chunks while assembling a frame, keeping retained reader memory
+  proportional to the input instead of holding one list cell and one heap
+  binary per byte. Byte-cap enforcement and live-pipe newline delivery are
+  unchanged.
+- Anonymous 401 responses on mounts configured with
+  `dpop_bound_access_tokens_required: true` and `:challenge_scopes` now retain
+  the `scope` auth-param in the `WWW-Authenticate` header alongside
+  `resource_metadata` and `algs`. Previously, `AttestoMCP.Server.Plug` matched
+  `scope` only at the end of the upstream challenge string, so the trailing
+  `algs` parameter caused `scope` to be dropped. Challenge parameter extraction
+  now parses RFC 9110 §11.2 auth-params (including quoted strings and
+  RFC 9110 §5.6.4 quoted-pair escapes) regardless of parameter order.
+
+### Documentation
+
+- Updated post-quantum runtime wording in `README.md`, `SECURITY.md`, and
+  post-quantum test skip messages from OTP 29 to OTP 28.5 or later linked to
+  OpenSSL 3.5 or later, and switched `test/plug_post_quantum_reauth_test.exs`
+  to check `Attesto.MLDSA.supported_algorithms/0` instead of the OTP major
+  version.
+
 ## [3.15.1] - 2026-12-05
 
 ### Fixed

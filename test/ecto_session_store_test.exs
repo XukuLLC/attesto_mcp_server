@@ -82,6 +82,8 @@ defmodule AttestoMCP.Server.SessionStore.EctoTest do
   use ExUnit.Case, async: false
 
   alias AttestoMCP.Server
+  alias AttestoMCP.Server.InteractionOwner
+  alias AttestoMCP.Server.Session
   alias AttestoMCP.Server.SessionStore.Ecto, as: Store
   alias AttestoMCP.Server.SessionStore.EctoTestDirectRepo
   alias AttestoMCP.Server.SessionStore.EctoTestMigration
@@ -665,6 +667,129 @@ defmodule AttestoMCP.Server.SessionStore.EctoTest do
 
     assert :not_found = Store.update_ttl(store, key, deadline + 1)
     assert :not_found = Store.load(store, key)
+  end
+
+  test "update_ttl refreshes decodable records and preserves undecodable bindings without rewrite",
+       %{store: store} do
+    fixture_dir = Path.expand("fixtures/session_records_3_15_1", __DIR__)
+    now = System.system_time(:millisecond)
+
+    load_fixture = fn name ->
+      fixture_dir
+      |> Path.join(name)
+      |> File.read!()
+      |> Jason.decode!()
+      |> Map.merge(%{"created_at_ms" => now, "last_seen_ms" => now})
+    end
+
+    {:ok, server} = Server.start_link(session_store: {Store, store}, session_namespace: "default")
+    on_exit(fn -> stop_server(server) end)
+
+    # Plain-data 3.15.1 records remain loadable and refresh last_seen_ms on update_ttl.
+    for filename <- ["plain_string.json", "plain_map.json"] do
+      fixture = load_fixture.(filename)
+      key = {"default", fixture["id"]}
+      refreshed_at = now + 500
+
+      assert :ok = Store.save(store, key, fixture)
+      assert {:ok, updated} = Store.update_ttl(store, key, refreshed_at)
+      assert updated["last_seen_ms"] == refreshed_at
+      assert {:ok, ^updated} = Store.load(store, key)
+      assert :ok = Server.touch_session(server, fixture["id"])
+    end
+
+    # Current-format struct bindings canonicalize to decodable plain data and refresh normally.
+    struct_principal =
+      InteractionOwner.from_context(%{
+        principal_binding: %URI{scheme: "https", host: "example.com", path: "/alice"},
+        issuer: "https://auth.example.com",
+        subject: "usr_123",
+        client_id: "client-1",
+        tenant: "tenant-a"
+      })
+
+    struct_session = Session.new(struct_principal, "tenant-a")
+    assert {:ok, struct_record} = Session.to_record(struct_session)
+    struct_key = {"default", struct_session.id}
+    struct_refreshed_at = struct_record["last_seen_ms"] + 500
+
+    assert :ok = Store.save(store, struct_key, struct_record)
+    assert {:ok, struct_updated} = Store.update_ttl(store, struct_key, struct_refreshed_at)
+    assert struct_updated["last_seen_ms"] == struct_refreshed_at
+    assert {:ok, ^struct_updated} = Store.load(store, struct_key)
+    assert :ok = Server.touch_session(server, struct_session.id)
+
+    # Struct-bearing 3.15.1 records are neither deleted nor rewritten while active,
+    # and are removed once expired.
+    legacy_struct_cases = [
+      {"http_interaction_owner.json",
+       InteractionOwner.from_context(%{
+         principal_binding: "usr_123",
+         issuer: "https://auth.example.com",
+         subject: "usr_123",
+         client_id: "client-1",
+         tenant: "tenant-a"
+       }), "tenant-a"},
+      {"http_struct_principal.json", struct_principal, "tenant-a"},
+      {"stdio_uri_principal.json", %URI{scheme: "https", host: "example.com", path: "/principal"},
+       nil}
+    ]
+
+    for {filename, principal, tenant} <- legacy_struct_cases do
+      fixture = load_fixture.(filename)
+      key = {"default", fixture["id"]}
+
+      assert :ok = Store.save(store, key, fixture)
+      assert {:ok, ^fixture} = Store.update_ttl(store, key, now + 500)
+      assert {:ok, ^fixture} = Store.load(store, key)
+
+      assert {:error, :not_found} = Server.touch_session(server, fixture["id"])
+      assert {:ok, ^fixture} = Store.load(store, key)
+
+      assert {:error, :not_found} = Server.get_session(server, fixture["id"], principal, tenant)
+      assert {:ok, ^fixture} = Store.load(store, key)
+
+      assert {:error, :not_found} = Server.peek_session(server, fixture["id"], principal, tenant)
+      assert {:ok, ^fixture} = Store.load(store, key)
+
+      assert :ok = Server.mark_initialized(server, fixture["id"])
+      assert {:ok, ^fixture} = Store.load(store, key)
+
+      assert {:ok, []} = Store.cleanup_expired(store)
+      assert {:ok, ^fixture} = Store.load(store, key)
+
+      expired = Map.merge(fixture, %{"created_at_ms" => 0, "last_seen_ms" => 0})
+      assert :ok = Store.save(store, key, expired)
+      assert :not_found = Store.update_ttl(store, key, now)
+      assert :not_found = Store.load(store, key)
+
+      assert :ok = Store.save(store, key, expired)
+      assert {:ok, [^key]} = Store.cleanup_expired(store)
+      assert :not_found = Store.load(store, key)
+    end
+
+    # A valid atom-bearing binding absent on this node is likewise preserved while active.
+    missing_atom = "attesto_mcp_server_ecto_binding_absent_fixture_9f2c7e"
+
+    missing_binding =
+      <<131, 119, byte_size(missing_atom), missing_atom::binary>>
+      |> Base.url_encode64(padding: false)
+
+    unavailable_key = {"default", unique_id()}
+
+    unavailable =
+      record(%{"id" => elem(unavailable_key, 1), "principal" => missing_binding})
+
+    assert :ok = Store.save(store, unavailable_key, unavailable)
+    assert {:ok, ^unavailable} = Store.update_ttl(store, unavailable_key, now + 500)
+    assert {:ok, ^unavailable} = Store.load(store, unavailable_key)
+    assert {:error, :not_found} = Server.touch_session(server, elem(unavailable_key, 1))
+    assert {:ok, ^unavailable} = Store.load(store, unavailable_key)
+
+    expired_unavailable = Map.merge(unavailable, %{"created_at_ms" => 0, "last_seen_ms" => 0})
+    assert :ok = Store.save(store, unavailable_key, expired_unavailable)
+    assert :not_found = Store.update_ttl(store, unavailable_key, now)
+    assert :not_found = Store.load(store, unavailable_key)
   end
 
   test "update_ttl rechecks expiry after waiting for the row lock" do
@@ -1692,13 +1817,15 @@ defmodule AttestoMCP.Server.SessionStore.EctoTest do
 
   defp record(overrides \\ %{}) do
     now = System.system_time(:millisecond)
+    {:ok, principal} = Session.encode_binding_for_store("principal")
+    {:ok, tenant} = Session.encode_binding_for_store("tenant")
 
     Map.merge(
       %{
         "format_version" => 1,
         "id" => unique_id(),
-        "principal" => "principal",
-        "tenant" => "tenant",
+        "principal" => principal,
+        "tenant" => tenant,
         "protocol_version" => "2025-11-25",
         "initialized" => true,
         "created_at_ms" => now,

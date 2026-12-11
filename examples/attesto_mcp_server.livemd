@@ -25,7 +25,7 @@ repeat this walkthrough against exactly 3.10.0, replace it with `"3.10.0"`.
 Mix.install(
   [
     {:attesto_mcp_server, "~> 3.10"},
-    {:bandit, "~> 1.6"},
+    {:bandit, ">= 1.14.1 and < 2.0.0"},
     {:jason, "~> 1.4"},
     {:jose, "~> 1.11"}
   ],

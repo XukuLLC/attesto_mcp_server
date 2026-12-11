@@ -1,5 +1,57 @@
 # Migration runbook
 
+## Rolling deploy from 3.15.1 (struct-free session bindings)
+
+The database schema is unchanged; no migration applies. Durable session records
+remain `format_version` `1`.
+
+The session decoder now scans external-term bytes before calling
+`:erlang.binary_to_term/2` and refuses every map with an atom `:__struct__`
+key. Struct-bearing bindings (including every HTTP session's
+`AttestoMCP.Server.InteractionOwner` and any host principal struct used without
+a `principal_binding` callback) are converted at the `Session` boundary into a
+struct-free canonical plain-data envelope (`%{"$attesto_binding_v1" => ...}`) on
+write and on comparison. Plain-data bindings without structs keep the exact
+wire bytes written by 3.15.1.
+
+What operators see during a mixed 3.15.1 / new-version rolling deploy:
+
+- Plain-data sessions (for example direct core or stdio sessions whose
+  principal and tenant contain no structs) work across both 3.15.1 and new
+  nodes without interruption.
+- A legacy HTTP session (or any session with a struct binding) created on a
+  3.15.1 node cannot be decoded by a new node. If a request for that session
+  lands on a new node, the new node responds with `404` (`session_not_found`)
+  so the client re-initializes as described by the MCP Streamable HTTP
+  transport specification (`2025-11-25` and `2025-06-18`). The new node neither
+  deletes nor rewrites the stored row, so 3.15.1 peers can continue serving it
+  and the row expires on its own TTL.
+- A legacy HTTP session (or any session with a struct binding) created on a new
+  node stores struct-free plain data that 3.15.1 decodes cleanly without error.
+  If a request for that session lands on a 3.15.1 node, the binding comparison
+  returns not-found (`404`) and the 3.15.1 node leaves the row intact without
+  deleting or corrupting it.
+- During the mixed-version window, `max_sessions_per_principal` counts 3.15.1
+  struct-bearing sessions and new-version struct-bearing sessions separately
+  because their encoded `"principal"` strings differ. Once every node runs the
+  new release and old sessions expire, counting converges.
+- Callers that inspect `session.principal` or `session.tenant` on a
+  `%AttestoMCP.Server.Session{}` returned by `Session.from_record/1` or
+  `Server.get_session/4` now observe the struct-free canonical map for
+  struct-bearing bindings instead of the original struct. Use
+  `Session.same_principal?/2` and `Session.same_tenant?/2` for ownership
+  checks. Handler `context.principal` and `context.principal_binding` values
+  are unchanged.
+- Hosts using Ecto SQL adapters with PostgreSQL pull `db_connection >= 2.10.3`
+  through the new optional dependency floor.
+
+## 3.16 dependency floors
+
+Version 3.16 requires `attesto >= 2.39.0 and < 3.0.0` and
+`attesto_mcp >= 2.15.0 and < 3.0.0`, which carry the December 2026
+key-admission, X.509 and DPoP fixes. Upgrade those packages before deploying
+the server.
+
 ## 3.15 dependency floors and DPoP-only mounts
 
 Version 3.15 requires `attesto >= 2.37.0 and < 3.0.0` and
@@ -705,9 +757,17 @@ path variables across bounded separated expressions, prefix modifiers, and one
 query expression. An unsupported or ambiguous template is rejected during
 registration.
 
-A static and a matching template may coexist. Exact static lookup wins; the
-first matching template in deterministic identity order handles the remaining
-URI. A template handler receives the original URI and its decoded `params`.
+A static and a matching template may coexist. Registered static URIs and
+incoming `resources/read` URIs are normalized per RFC 3986 section 6.2.2
+(decoding percent-encoded unreserved characters, uppercasing remaining
+percent-encoding hex digits, lowercasing the scheme, and refusing malformed
+percent-encoding) before static lookup and template matching. Exact static
+lookup wins in both default mode and `:selected_definition` mode: when a
+registered static resource matches the normalized URI and the caller is denied
+access to it, that static resource still shadows any matching template instead
+of falling through. The first matching template in deterministic identity order
+handles URIs with no static match. A template handler receives the original URI
+and its decoded `params`.
 Keep completion registrations tied to an explicit prompt or resource-template
 reference so only the intended completion handler can run.
 

@@ -102,30 +102,59 @@ defmodule AttestoMCP.Server.StdioTest do
              Stdio.run(server, principal: "bounded-principal", input: fn -> :eof end)
   end
 
-  test "legacy stdio accepts a structured principal" do
+  test "legacy stdio accepts a structured principal and rejects nonportable bindings" do
+    parent = self()
     {:ok, server} = Server.start_link([])
 
-    input =
-      Jason.encode!(%{
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: %{
-          "protocolVersion" => "2025-11-25",
-          "capabilities" => %{},
-          "clientInfo" => %{"name" => "structured-principal", "version" => "1.0"}
-        }
-      }) <> "\n"
+    assert :ok =
+             Server.register_tool(server, "echo_principal", %{
+               handler: fn _, context ->
+                 send(parent, {:stdio_principal, context.principal})
+                 {:ok, "ok"}
+               end
+             })
 
-    principal = %URI{scheme: "https", host: "example.com", path: "/principal"}
+    input =
+      Enum.join(
+        [
+          Jason.encode!(%{
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: %{
+              "protocolVersion" => "2025-11-25",
+              "capabilities" => %{},
+              "clientInfo" => %{"name" => "structured-principal", "version" => "1.0"}
+            }
+          }),
+          Jason.encode!(%{
+            jsonrpc: "2.0",
+            method: "notifications/initialized",
+            params: %{}
+          }),
+          Jason.encode!(%{
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: %{"name" => "echo_principal", "arguments" => %{}}
+          })
+        ],
+        "\n"
+      ) <> "\n"
+
+    uri_principal = %URI{scheme: "https", host: "example.com", path: "/principal"}
+
+    assert {:error, :nonportable_binding} =
+             Stdio.run(server, context: %{principal: self()}, input: fn -> :eof end)
 
     output =
       capture_io(input, fn ->
-        assert :ok = Stdio.run(server, context: %{principal: principal})
+        assert :ok = Stdio.run(server, context: %{principal: uri_principal})
       end)
 
-    assert get_in(Jason.decode!(String.trim(output)), ["result", "protocolVersion"]) ==
-             "2025-11-25"
+    lines = output |> String.trim() |> String.split("\n") |> Enum.map(&Jason.decode!/1)
+    assert Enum.any?(lines, &(get_in(&1, ["result", "protocolVersion"]) == "2025-11-25"))
+    assert_receive {:stdio_principal, ^uri_principal}, 1_000
   end
 
   test "legacy stdio stays uninitialized when durable initialization fails" do

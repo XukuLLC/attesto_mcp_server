@@ -10,16 +10,34 @@ defmodule AttestoMCP.Server.Session do
   format versions remain opaque and are preserved by the bundled stores.
 
   The `principal` field stores an identity binding, not necessarily the richer
-  principal value exposed to request handlers. Principal and tenant bindings
-  may contain existing atoms because they are
-  encoded as bounded Erlang terms. Safe restoration never creates atoms from
-  persisted data, so an atom-bearing binding can be used only on nodes where
-  those atoms already exist. A node that cannot safely decode such a binding
-  reports `:binding_unavailable`; durable adapters must preserve the record and
-  callers should treat it as unavailable until the required atoms are loaded.
+  principal value exposed to request handlers. Plain-data bindings (binaries,
+  numbers, atoms, proper lists, tuples, and plain maps without an atom
+  `:__struct__` key) are encoded directly as bounded Erlang terms so records
+  stay byte-compatible across nodes. Any binding that contains a struct (or
+  collides with the canonical envelope) is converted at the boundary into a
+  struct-free canonical plain-data map (`%{"$attesto_binding_v1" => ...}`)
+  where structs become `{"s", module_name, fields_map}`, plain maps become
+  `{"m", entries_map}`, tuples become `{"t", elements_list}`, and atoms become
+  `{"a", atom_name}` while binaries, numbers, and proper lists keep their
+  value types. Equality (`==`) on the converted form matches equality of the
+  originals for every portable Elixir term kind.
+
+  Restoring a binding validates the bounded external-term subset before calling
+  `:erlang.binary_to_term/2`, rejects every map with an atom `:__struct__` key
+  (no struct is ever materialised from persisted bytes), and never creates
+  atoms from persisted data. A node that cannot safely decode an atom-bearing
+  binding without creating an atom reports `:binding_unavailable`, and a node
+  that encounters a legacy struct-bearing or unsupported binding reports
+  `:invalid_binding`; in both cases, the server treats the session as not found
+  for that request and leaves the durable record untouched until it expires on
+  its own TTL.
   """
 
+  alias AttestoMCP.Server.InteractionOwner
+
   @record_version 1
+  @canonical_envelope_key "$attesto_binding_v1"
+  @interaction_owner_module Atom.to_string(InteractionOwner)
   # Leave ample headroom below PostgreSQL's signed BIGINT ceiling for the
   # current epoch-millisecond timestamp when deriving expiry columns.
   @max_timeout_ms 9_000_000_000_000_000_000
@@ -44,7 +62,8 @@ defmodule AttestoMCP.Server.Session do
     :streams,
     :client_capabilities,
     :resource_subscriptions,
-    :logging_level
+    :logging_level,
+    :__stored_bindings__
   ]
 
   def new(principal, tenant, opts \\ []) do
@@ -80,6 +99,19 @@ defmodule AttestoMCP.Server.Session do
   @spec max_resource_uri_bytes() :: pos_integer()
   def max_resource_uri_bytes, do: @max_resource_uri_bytes
 
+  @doc "Returns true when `id` matches the 32-character unpadded base64url session ID format."
+  @spec valid_id?(term()) :: boolean()
+  def valid_id?(<<_::binary-size(32)>> = id), do: valid_base64url_bytes?(id)
+  def valid_id?(_id), do: false
+
+  defp valid_base64url_bytes?(<<>>), do: true
+
+  defp valid_base64url_bytes?(<<byte, rest::binary>>)
+       when byte in ?A..?Z or byte in ?a..?z or byte in ?0..?9 or byte in [?-, ?_],
+       do: valid_base64url_bytes?(rest)
+
+  defp valid_base64url_bytes?(_rest), do: false
+
   @doc "Checks the common positive, signed-BIGINT-safe session timeout range."
   @spec valid_timeout?(term()) :: boolean()
   def valid_timeout?(value), do: is_integer(value) and value in 1..@max_timeout_ms
@@ -97,8 +129,39 @@ defmodule AttestoMCP.Server.Session do
     %{session | last_seen: max(session.last_seen, System.system_time(:millisecond))}
   end
 
-  def same_principal?(%__MODULE__{principal: expected}, actual), do: expected == actual
-  def same_tenant?(%__MODULE__{tenant: expected}, actual), do: expected == actual
+  @doc false
+  @spec nil_principal?(term()) :: boolean()
+  def nil_principal?(nil), do: true
+  def nil_principal?(%InteractionOwner{principal_binding: nil}), do: true
+  def nil_principal?(_principal), do: false
+
+  def same_principal?(%__MODULE__{} = session, actual) do
+    not session_nil_principal?(session) and not nil_principal?(actual) and
+      compare_binding(session_wire_binding(session, :principal), actual)
+  end
+
+  def same_tenant?(%__MODULE__{} = session, actual) do
+    compare_binding(session_wire_binding(session, :tenant), actual)
+  end
+
+  defp session_nil_principal?(%__MODULE__{
+         principal: principal,
+         __stored_bindings__: {stored_principal, _stored_tenant}
+       })
+       when principal === stored_principal do
+    nil_principal?(principal) or canonical_nil_interaction_owner?(principal)
+  end
+
+  defp session_nil_principal?(%__MODULE__{principal: principal}),
+    do: nil_principal?(principal)
+
+  defp canonical_nil_interaction_owner?(%{
+         @canonical_envelope_key =>
+           {"s", @interaction_owner_module, %{{"a", "principal_binding"} => {"a", "nil"}}}
+       }),
+       do: true
+
+  defp canonical_nil_interaction_owner?(_principal), do: false
 
   @doc false
   @spec validate_binding(term()) :: :ok | {:error, :binding_too_large | :nonportable_binding}
@@ -114,13 +177,21 @@ defmodule AttestoMCP.Server.Session do
           {:ok, String.t()} | {:error, :binding_too_large | :nonportable_binding}
   def encode_binding_for_store(binding), do: encode_binding(binding)
 
+  @doc false
+  @spec decodable_bindings?(term()) :: boolean()
+  def decodable_bindings?(%{"principal" => principal, "tenant" => tenant}) do
+    match?({:ok, _}, decode_binding(principal)) and match?({:ok, _}, decode_binding(tenant))
+  end
+
+  def decodable_bindings?(_record), do: false
+
   @doc "Serializes persistent session state without live processes or callbacks."
   @spec to_record(t()) :: {:ok, map()} | {:error, term()}
   def to_record(%__MODULE__{} = session) do
     with true <- valid_timeout?(session.absolute_timeout),
          true <- valid_timeout?(session.idle_timeout),
-         {:ok, principal} <- encode_binding(session.principal),
-         {:ok, tenant} <- encode_binding(session.tenant) do
+         {:ok, principal} <- encode_session_binding(session, :principal),
+         {:ok, tenant} <- encode_session_binding(session, :tenant) do
       record = %{
         "format_version" => @record_version,
         "id" => session.id,
@@ -170,7 +241,8 @@ defmodule AttestoMCP.Server.Session do
              streams: %{},
              client_capabilities: record["client_capabilities"],
              resource_subscriptions: record["resource_subscriptions"],
-             logging_level: record["logging_level"]
+             logging_level: record["logging_level"],
+             __stored_bindings__: {principal, tenant}
            }}
         end
 
@@ -222,8 +294,76 @@ defmodule AttestoMCP.Server.Session do
 
   defp valid_resource_subscriptions?(_subscriptions), do: false
 
+  defp encode_session_binding(
+         %__MODULE__{
+           principal: principal,
+           __stored_bindings__: {stored_principal, _stored_tenant}
+         },
+         :principal
+       )
+       when principal === stored_principal do
+    encode_wire_binding(principal)
+  end
+
+  defp encode_session_binding(%__MODULE__{principal: principal}, :principal),
+    do: encode_binding(principal)
+
+  defp encode_session_binding(
+         %__MODULE__{tenant: tenant, __stored_bindings__: {_stored_principal, stored_tenant}},
+         :tenant
+       )
+       when tenant === stored_tenant do
+    encode_wire_binding(tenant)
+  end
+
+  defp encode_session_binding(%__MODULE__{tenant: tenant}, :tenant),
+    do: encode_binding(tenant)
+
+  defp session_wire_binding(
+         %__MODULE__{
+           principal: principal,
+           __stored_bindings__: {stored_principal, _stored_tenant}
+         },
+         :principal
+       )
+       when principal === stored_principal do
+    if portable_wire_term?(principal), do: {:ok, principal}, else: :error
+  end
+
+  defp session_wire_binding(%__MODULE__{principal: principal}, :principal),
+    do: prepare_binding(principal)
+
+  defp session_wire_binding(
+         %__MODULE__{tenant: tenant, __stored_bindings__: {_stored_principal, stored_tenant}},
+         :tenant
+       )
+       when tenant === stored_tenant do
+    if portable_wire_term?(tenant), do: {:ok, tenant}, else: :error
+  end
+
+  defp session_wire_binding(%__MODULE__{tenant: tenant}, :tenant),
+    do: prepare_binding(tenant)
+
+  defp compare_binding({:ok, expected}, actual) do
+    case prepare_binding(actual) do
+      {:ok, actual_wire} -> expected == actual_wire
+      :error -> false
+    end
+  end
+
+  defp compare_binding(:error, _actual), do: false
+
   defp encode_binding(term) do
-    if portable_term?(term) do
+    case prepare_binding(term) do
+      {:ok, wire_term} -> encode_wire_binding(wire_term)
+      :error -> {:error, :nonportable_binding}
+    end
+  rescue
+    _ -> {:error, :nonportable_binding}
+  end
+
+  defp encode_wire_binding(term) do
+    if portable_wire_term?(term) do
       encoded = :erlang.term_to_binary(term, [:deterministic])
 
       if byte_size(encoded) <= @max_binding_bytes,
@@ -259,36 +399,44 @@ defmodule AttestoMCP.Server.Session do
   defp compressed_external_term?(_binary), do: false
 
   defp safe_decode_binding(binary) do
+    case scan_binding(binary) do
+      :known ->
+        decode_scanned_binding(binary)
+
+      :unavailable ->
+        {:error, :binding_unavailable}
+
+      :invalid ->
+        {:error, :invalid_binding}
+    end
+  end
+
+  defp decode_scanned_binding(binary) do
     try do
       term = :erlang.binary_to_term(binary, [:safe])
 
-      if portable_term?(term), do: {:ok, term}, else: {:error, :invalid_binding}
+      if portable_wire_term?(term), do: {:ok, term}, else: {:error, :invalid_binding}
     rescue
-      _exception ->
-        if unavailable_atom_term?(binary),
-          do: {:error, :binding_unavailable},
-          else: {:error, :invalid_binding}
+      _exception -> {:error, :invalid_binding}
     catch
-      _kind, _reason ->
-        if unavailable_atom_term?(binary),
-          do: {:error, :binding_unavailable},
-          else: {:error, :invalid_binding}
+      _kind, _reason -> {:error, :invalid_binding}
     end
   end
 
-  # `binary_to_term(..., [:safe])` rejects an atom that is not already loaded
-  # in this VM. The exception does not identify that case, so inspect only the
-  # bounded, portable subset of ETF to distinguish it from malformed input.
-  # The scanner uses `binary_to_existing_atom/2`; it never creates atoms from
-  # persisted data.
-  defp unavailable_atom_term?(<<131, rest::binary>>) do
+  # Validate the bounded, struct-free subset of ETF before calling
+  # `binary_to_term(..., [:safe])` so disallowed tags (including executable
+  # funs, pids, ports, refs, and any map with an atom `:__struct__` key) never
+  # reach term decoding, while still distinguishing valid plain-data terms whose
+  # atoms are not loaded on this node. The scanner uses
+  # `binary_to_existing_atom/2`; it never creates atoms from persisted data.
+  defp scan_binding(<<131, rest::binary>>) do
     case scan_portable_term(rest, 0, @max_binding_scan_budget) do
-      {:ok, <<>>, :unavailable, _budget} -> true
-      _ -> false
+      {:ok, <<>>, status, _budget} -> status
+      _ -> :invalid
     end
   end
 
-  defp unavailable_atom_term?(_binary), do: false
+  defp scan_binding(_binary), do: :invalid
 
   defp scan_portable_term(_binary, depth, _budget) when depth > 32,
     do: :invalid
@@ -338,8 +486,8 @@ defmodule AttestoMCP.Server.Session do
     {:ok, tail, :known, budget - 1}
   end
 
-  defp scan_portable_term(<<107, size::unsigned-big-16, rest::binary>>, _depth, budget)
-       when size <= byte_size(rest) and size + 1 <= budget do
+  defp scan_portable_term(<<107, size::unsigned-big-16, rest::binary>>, depth, budget)
+       when size <= byte_size(rest) and size + 1 <= budget and (size == 0 or depth < 32) do
     <<_value::binary-size(^size), tail::binary>> = rest
     {:ok, tail, :known, budget - size - 1}
   end
@@ -392,10 +540,60 @@ defmodule AttestoMCP.Server.Session do
 
   defp scan_portable_term(<<116, size::unsigned-big-32, rest::binary>>, depth, budget)
        when size <= div(byte_size(rest), 2) do
-    scan_terms(rest, size * 2, depth + 1, budget - 1, :known)
+    scan_map_entries(rest, size, depth + 1, budget - 1, :known)
   end
 
   defp scan_portable_term(_binary, _depth, _budget), do: :invalid
+
+  defp scan_map_entries(rest, 0, _depth, budget, status),
+    do: {:ok, rest, status, budget}
+
+  defp scan_map_entries(rest, count, depth, budget, status) when count > 0 do
+    case peek_atom_name(rest) do
+      {:ok, "__struct__"} ->
+        :invalid
+
+      _ ->
+        with {:ok, after_key, key_status, budget_after_key} <-
+               scan_portable_term(rest, depth, budget),
+             {:ok, after_val, val_status, budget_after_val} <-
+               scan_portable_term(after_key, depth, budget_after_key) do
+          scan_map_entries(
+            after_val,
+            count - 1,
+            depth,
+            budget_after_val,
+            status |> merge_atom_status(key_status) |> merge_atom_status(val_status)
+          )
+        else
+          _ -> :invalid
+        end
+    end
+  end
+
+  defp peek_atom_name(<<100, size::unsigned-big-16, rest::binary>>)
+       when size <= byte_size(rest) do
+    <<value::binary-size(^size), _tail::binary>> = rest
+    {:ok, value}
+  end
+
+  defp peek_atom_name(<<115, size, rest::binary>>) when size <= byte_size(rest) do
+    <<value::binary-size(^size), _tail::binary>> = rest
+    {:ok, value}
+  end
+
+  defp peek_atom_name(<<118, size::unsigned-big-16, rest::binary>>)
+       when size <= byte_size(rest) do
+    <<value::binary-size(^size), _tail::binary>> = rest
+    {:ok, value}
+  end
+
+  defp peek_atom_name(<<119, size, rest::binary>>) when size <= byte_size(rest) do
+    <<value::binary-size(^size), _tail::binary>> = rest
+    {:ok, value}
+  end
+
+  defp peek_atom_name(_binary), do: :none
 
   defp scan_terms(rest, 0, _depth, budget, status),
     do: {:ok, rest, status, budget}
@@ -456,42 +654,202 @@ defmodule AttestoMCP.Server.Session do
   defp merge_atom_status(_other, :unavailable), do: :unavailable
   defp merge_atom_status(_left, _right), do: :known
 
-  defp portable_term?(term), do: match?({:ok, _remaining}, portable_term(term, 0, 10_000))
+  defp prepare_binding(term) do
+    case inspect_input_term(term, 0, @max_binding_scan_budget) do
+      {:ok, _remaining, true} ->
+        wrap_canonical_binding(term)
 
-  defp portable_term(_term, depth, _remaining) when depth > 32, do: :error
-  defp portable_term(_term, _depth, remaining) when remaining <= 0, do: :error
+      {:ok, _remaining, false} ->
+        if canonical_envelope?(term),
+          do: wrap_canonical_binding(term),
+          else: {:ok, term}
 
-  defp portable_term(term, _depth, remaining)
+      :error ->
+        :error
+    end
+  end
+
+  defp wrap_canonical_binding(term) do
+    # Outer envelope map + "$attesto_binding_v1" key consume 2 nodes and 1 level.
+    case canonicalize(term, 1, @max_binding_scan_budget - 2) do
+      {:ok, canonical, _remaining} ->
+        wire = %{@canonical_envelope_key => canonical}
+        if portable_wire_term?(wire), do: {:ok, wire}, else: :error
+
+      :error ->
+        :error
+    end
+  end
+
+  defp canonical_envelope?(%{@canonical_envelope_key => _value} = map) when map_size(map) == 1,
+    do: true
+
+  defp canonical_envelope?(_term), do: false
+
+  defp inspect_input_term(_term, depth, _remaining) when depth > 32, do: :error
+  defp inspect_input_term(_term, _depth, remaining) when remaining <= 0, do: :error
+
+  defp inspect_input_term(term, _depth, remaining)
        when is_binary(term) or is_atom(term) or is_number(term),
-       do: {:ok, remaining - 1}
+       do: {:ok, remaining - 1, false}
 
-  defp portable_term(term, depth, remaining) when is_list(term) do
-    portable_children(term, depth, remaining - 1)
+  defp inspect_input_term(term, depth, remaining) when is_list(term) do
+    inspect_input_list(term, depth, remaining - 1, false)
   end
 
-  defp portable_term(term, depth, remaining) when is_tuple(term) do
-    portable_children(Tuple.to_list(term), depth, remaining - 1)
+  defp inspect_input_term(term, depth, remaining) when is_tuple(term) do
+    inspect_input_list(Tuple.to_list(term), depth, remaining - 1, false)
   end
 
-  defp portable_term(term, depth, remaining) when is_map(term) do
+  defp inspect_input_term(term, depth, remaining) when is_map(term) do
+    has_struct_key? = is_map_key(term, :__struct__)
+
     term
     |> :maps.to_list()
     |> Enum.flat_map(fn {key, value} -> [key, value] end)
-    |> portable_children(depth, remaining - 1)
+    |> inspect_input_list(depth, remaining - 1, has_struct_key?)
   end
 
-  defp portable_term(_term, _depth, _remaining), do: :error
+  defp inspect_input_term(_term, _depth, _remaining), do: :error
 
-  defp portable_children(children, depth, remaining) do
-    Enum.reduce_while(children, {:ok, remaining}, fn child, {:ok, budget} ->
-      case portable_term(child, depth + 1, budget) do
-        {:ok, budget} -> {:cont, {:ok, budget}}
+  defp inspect_input_list([], _depth, remaining, has_struct_key?),
+    do: {:ok, remaining, has_struct_key?}
+
+  defp inspect_input_list([head | tail], depth, remaining, has_struct_key?) do
+    case inspect_input_term(head, depth + 1, remaining) do
+      {:ok, next_remaining, child_struct_key?} ->
+        inspect_input_list(tail, depth, next_remaining, has_struct_key? or child_struct_key?)
+
+      :error ->
+        :error
+    end
+  end
+
+  defp inspect_input_list(_improper_tail, _depth, _remaining, _has_struct_key?), do: :error
+
+  defp canonicalize(_term, depth, _budget) when depth > 32, do: :error
+  defp canonicalize(_term, _depth, budget) when budget <= 0, do: :error
+
+  defp canonicalize(term, _depth, budget) when is_binary(term) or is_number(term),
+    do: {:ok, term, budget - 1}
+
+  defp canonicalize(term, depth, budget) when is_atom(term) do
+    if depth + 1 <= 32 and budget >= 3 do
+      {:ok, {"a", Atom.to_string(term)}, budget - 3}
+    else
+      :error
+    end
+  end
+
+  defp canonicalize(term, depth, budget) when is_list(term) do
+    canonicalize_list(term, depth + 1, budget - 1, [])
+  end
+
+  defp canonicalize(term, depth, budget) when is_tuple(term) do
+    if depth + 1 <= 32 and budget >= 3 do
+      case canonicalize_list(Tuple.to_list(term), depth + 2, budget - 3, []) do
+        {:ok, elements, remaining} -> {:ok, {"t", elements}, remaining}
+        :error -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  defp canonicalize(term, depth, budget) when is_struct(term) do
+    if depth + 1 <= 32 and budget >= 4 do
+      module_name = Atom.to_string(term.__struct__)
+
+      case canonicalize_map_entries(Map.delete(term, :__struct__), depth + 2, budget - 4) do
+        {:ok, fields, remaining} -> {:ok, {"s", module_name, fields}, remaining}
+        :error -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  defp canonicalize(term, depth, budget) when is_map(term) do
+    if depth + 1 <= 32 and budget >= 3 do
+      case canonicalize_map_entries(term, depth + 2, budget - 3) do
+        {:ok, entries, remaining} -> {:ok, {"m", entries}, remaining}
+        :error -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  defp canonicalize(_term, _depth, _budget), do: :error
+
+  defp canonicalize_list([], _depth, budget, acc), do: {:ok, Enum.reverse(acc), budget}
+
+  defp canonicalize_list([head | tail], depth, budget, acc) do
+    case canonicalize(head, depth, budget) do
+      {:ok, converted, next_budget} ->
+        canonicalize_list(tail, depth, next_budget, [converted | acc])
+
+      :error ->
+        :error
+    end
+  end
+
+  defp canonicalize_list(_improper_tail, _depth, _budget, _acc), do: :error
+
+  defp canonicalize_map_entries(map, depth, budget) do
+    map
+    |> :maps.to_list()
+    |> Enum.reduce_while({:ok, %{}, budget}, fn {key, value}, {:ok, acc, rem_budget} ->
+      with {:ok, converted_key, after_key} <- canonicalize(key, depth, rem_budget),
+           {:ok, converted_val, after_val} <- canonicalize(value, depth, after_key) do
+        {:cont, {:ok, Map.put(acc, converted_key, converted_val), after_val}}
+      else
         :error -> {:halt, :error}
       end
     end)
-  rescue
-    _ -> :error
   end
+
+  defp portable_wire_term?(term),
+    do: match?({:ok, _remaining}, portable_wire_term(term, 0, @max_binding_scan_budget))
+
+  defp portable_wire_term(_term, depth, _remaining) when depth > 32, do: :error
+  defp portable_wire_term(_term, _depth, remaining) when remaining <= 0, do: :error
+
+  defp portable_wire_term(term, _depth, remaining)
+       when is_binary(term) or is_atom(term) or is_number(term),
+       do: {:ok, remaining - 1}
+
+  defp portable_wire_term(term, depth, remaining) when is_list(term) do
+    portable_wire_list(term, depth, remaining - 1)
+  end
+
+  defp portable_wire_term(term, depth, remaining) when is_tuple(term) do
+    portable_wire_list(Tuple.to_list(term), depth, remaining - 1)
+  end
+
+  defp portable_wire_term(term, depth, remaining) when is_map(term) do
+    if is_map_key(term, :__struct__) do
+      :error
+    else
+      term
+      |> :maps.to_list()
+      |> Enum.flat_map(fn {key, value} -> [key, value] end)
+      |> portable_wire_list(depth, remaining - 1)
+    end
+  end
+
+  defp portable_wire_term(_term, _depth, _remaining), do: :error
+
+  defp portable_wire_list([], _depth, remaining), do: {:ok, remaining}
+
+  defp portable_wire_list([head | tail], depth, remaining) do
+    case portable_wire_term(head, depth + 1, remaining) do
+      {:ok, next_remaining} -> portable_wire_list(tail, depth, next_remaining)
+      :error -> :error
+    end
+  end
+
+  defp portable_wire_list(_improper_tail, _depth, _remaining), do: :error
 
   defp random_id do
     :crypto.strong_rand_bytes(24) |> Base.url_encode64(padding: false)

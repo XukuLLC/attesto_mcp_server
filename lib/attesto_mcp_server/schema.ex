@@ -7,10 +7,23 @@ defmodule AttestoMCP.Server.Schema do
   assertions remain enabled for compatibility; pass `formats: false` to use
   the dialect's format annotation semantics. Defaults remain annotations unless
   explicitly applied.
+
+  Schema admission enforces a depth cap of 32, a 500-node cap, and a compile-time
+  limit of 500 worst-case `$ref`/`$dynamicRef` expansions across the compiled
+  reference graph (recursive cycles stop at the active edge during analysis).
+  Each instance validation enforces a runtime limit of 2,000 total `$ref`/`$dynamicRef`
+  resolutions.
   """
+
+  alias AttestoMCP.Server.Schema.RefBudget
 
   @max_depth 32
   @max_nodes 500
+  # Bound worst-case $ref/$dynamicRef fan-out at compile time (so an acyclic
+  # doubling chain inside the 500-node cap is refused at registration) and total
+  # runtime $ref/$dynamicRef resolutions per validation.
+  @max_ref_expansions 500
+  @max_ref_resolutions 2_000
   @max_json_depth 64
   @max_json_nodes 10_000
   @min_json_bytes 512
@@ -36,6 +49,8 @@ defmodule AttestoMCP.Server.Schema do
   def max_allowed_instance_bytes, do: @max_json_bytes
   def min_allowed_instance_bytes, do: @min_json_bytes
   def default_instance_bytes, do: @default_json_bytes
+  def max_ref_expansions, do: @max_ref_expansions
+  def max_ref_resolutions, do: @max_ref_resolutions
 
   @doc false
   @spec initialize_meta_schemas() :: :ok | {:error, term()}
@@ -75,9 +90,15 @@ defmodule AttestoMCP.Server.Schema do
     with :ok <- json_value(value, opts),
          {:ok, root} <- build_schema(schema, opts) do
       run_bounded(fn ->
-        case JSV.validate(normalize_numbers(value), root, cast: false, cast_formats: false) do
-          {:ok, _original} -> :ok
-          {:error, error} -> {:error, validation_reason(error)}
+        RefBudget.init(@max_ref_resolutions)
+
+        try do
+          case JSV.validate(normalize_numbers(value), root, cast: false, cast_formats: false) do
+            {:ok, _original} -> :ok
+            {:error, error} -> {:error, validation_reason(error)}
+          end
+        catch
+          :throw, {RefBudget, :ref_resolution_limit} -> {:error, :ref_resolution_limit}
         end
       end)
     end
@@ -229,11 +250,14 @@ defmodule AttestoMCP.Server.Schema do
                      resolver: [],
                      atoms: false,
                      formats: format_validators(opts),
-                     vocabularies: draft7_vocabularies(),
+                     vocabularies: schema_vocabularies(),
                      warnings: :silence
                    ) do
                 {:ok, root} ->
-                  with :ok <- compiled_pattern_budget(root), do: {:ok, root}
+                  with :ok <- compiled_pattern_budget(root),
+                       :ok <- compiled_ref_expansion_budget(root) do
+                    {:ok, root}
+                  end
 
                 {:error, %JSV.BuildError{reason: {:resolver_error, _}}} ->
                   {:error, :remote_ref_disabled}
@@ -469,8 +493,11 @@ defmodule AttestoMCP.Server.Schema do
 
   defp draft7?(dialect), do: dialect != @default_dialect
 
-  defp draft7_vocabularies do
+  defp schema_vocabularies do
     %{
+      "https://json-schema.org/draft/2020-12/vocab/core" => AttestoMCP.Server.Schema.Core202012,
+      "https://json-schema.org/draft-07/--fallback--vocab/core" =>
+        AttestoMCP.Server.Schema.Draft7Core,
       "https://json-schema.org/draft-07/--fallback--vocab/applicator" =>
         AttestoMCP.Server.Schema.Draft7Applicator,
       "https://json-schema.org/draft-07/--fallback--vocab/validation" =>
@@ -716,6 +743,182 @@ defmodule AttestoMCP.Server.Schema do
     do: compiled_pattern_budget(Tuple.to_list(value))
 
   defp compiled_pattern_budget(_value), do: :ok
+
+  # Walk the compiled reference graph from the root validator and cap the
+  # worst-case $ref/$dynamicRef expansion count. Back-edges already on the
+  # active recursion stack stop without recursing so recursive schemas remain
+  # valid while acyclic doubling chains are rejected before caching or
+  # registration.
+  defp compiled_ref_expansion_budget(%JSV.Root{root_key: root_key, validators: validators}) do
+    scopes = [JSV.Key.namespace_of(root_key)]
+
+    case expand_compiled_key(root_key, validators, MapSet.new(), scopes, @max_ref_expansions) do
+      {:ok, _remaining} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  defp expand_compiled_key(key, validators, visiting, scopes, remaining) do
+    if MapSet.member?(visiting, key) do
+      {:ok, remaining}
+    else
+      case Map.fetch(validators, key) do
+        {:ok, validator} ->
+          expand_compiled_validator(
+            validator,
+            validators,
+            MapSet.put(visiting, key),
+            push_ref_scope(scopes, key),
+            remaining
+          )
+
+        :error ->
+          {:ok, remaining}
+      end
+    end
+  end
+
+  defp push_ref_scope(scopes, key) do
+    ns = JSV.Key.namespace_of(key)
+
+    case scopes do
+      [^ns | _] -> scopes
+      _ -> [ns | scopes]
+    end
+  end
+
+  defp expand_compiled_validator(
+         %JSV.BooleanSchema{},
+         _validators,
+         _visiting,
+         _scopes,
+         remaining
+       ),
+       do: {:ok, remaining}
+
+  defp expand_compiled_validator(
+         {:alias_of, target_key},
+         validators,
+         visiting,
+         scopes,
+         remaining
+       ),
+       do: expand_compiled_key(target_key, validators, visiting, scopes, remaining)
+
+  defp expand_compiled_validator(
+         %JSV.Subschema{validators: vocab_validators},
+         validators,
+         visiting,
+         scopes,
+         remaining
+       ) do
+    Enum.reduce_while(vocab_validators, {:ok, remaining}, fn
+      {core_mod, refs}, {:ok, left}
+      when core_mod in [
+             AttestoMCP.Server.Schema.Core202012,
+             AttestoMCP.Server.Schema.Draft7Core,
+             JSV.Vocabulary.V202012.Core,
+             JSV.Vocabulary.V7.Core
+           ] and is_list(refs) ->
+        case expand_compiled_refs(refs, validators, visiting, scopes, left) do
+          {:ok, next} -> {:cont, {:ok, next}}
+          {:error, _} = error -> {:halt, error}
+        end
+
+      {_mod, collection}, {:ok, left} ->
+        case expand_compiled_term(collection, validators, visiting, scopes, left) do
+          {:ok, next} -> {:cont, {:ok, next}}
+          {:error, _} = error -> {:halt, error}
+        end
+    end)
+  end
+
+  defp expand_compiled_validator(_other, _validators, _visiting, _scopes, remaining),
+    do: {:ok, remaining}
+
+  defp expand_compiled_refs(refs, validators, visiting, scopes, remaining) do
+    Enum.reduce_while(refs, {:ok, remaining}, fn
+      {:ref, _eval_path, target_key}, {:ok, left} ->
+        case expand_compiled_ref(target_key, validators, visiting, scopes, left) do
+          {:ok, next} -> {:cont, {:ok, next}}
+          {:error, _} = error -> {:halt, error}
+        end
+
+      _other, {:ok, left} ->
+        {:cont, {:ok, left}}
+    end)
+  end
+
+  defp expand_compiled_ref(_target_key, _validators, _visiting, _scopes, remaining)
+       when remaining <= 0,
+       do: {:error, :schema_too_complex}
+
+  defp expand_compiled_ref({:dynamic_anchor, ns, anchor}, validators, visiting, scopes, remaining) do
+    next_scopes = push_ref_scope(scopes, {:dynamic_anchor, ns, anchor})
+
+    resolved_key =
+      case outermost_dynamic_anchor(validators, next_scopes, anchor) do
+        {:ok, key} -> key
+        :error -> {:anchor, ns, anchor}
+      end
+
+    expand_compiled_key(resolved_key, validators, visiting, next_scopes, remaining - 1)
+  end
+
+  defp expand_compiled_ref(target_key, validators, visiting, scopes, remaining) do
+    next_scopes = push_ref_scope(scopes, target_key)
+    expand_compiled_key(target_key, validators, visiting, next_scopes, remaining - 1)
+  end
+
+  defp outermost_dynamic_anchor(validators, [head | rest], anchor) do
+    case outermost_dynamic_anchor(validators, rest, anchor) do
+      {:ok, _} = found ->
+        found
+
+      :error ->
+        candidate = {:dynamic_anchor, head, anchor}
+        if Map.has_key?(validators, candidate), do: {:ok, candidate}, else: :error
+    end
+  end
+
+  defp outermost_dynamic_anchor(_validators, [], _anchor), do: :error
+
+  defp expand_compiled_term(%JSV.Subschema{} = sub, validators, visiting, scopes, remaining),
+    do: expand_compiled_validator(sub, validators, visiting, scopes, remaining)
+
+  defp expand_compiled_term(%JSV.BooleanSchema{}, _validators, _visiting, _scopes, remaining),
+    do: {:ok, remaining}
+
+  defp expand_compiled_term(%Regex{}, _validators, _visiting, _scopes, remaining),
+    do: {:ok, remaining}
+
+  defp expand_compiled_term({:alias_of, target_key}, validators, visiting, scopes, remaining),
+    do: expand_compiled_key(target_key, validators, visiting, scopes, remaining)
+
+  defp expand_compiled_term(value, validators, visiting, scopes, remaining) when is_map(value) do
+    Enum.reduce_while(:maps.to_list(value), {:ok, remaining}, fn {_key, nested}, {:ok, left} ->
+      case expand_compiled_term(nested, validators, visiting, scopes, left) do
+        {:ok, next} -> {:cont, {:ok, next}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp expand_compiled_term(value, validators, visiting, scopes, remaining) when is_list(value) do
+    Enum.reduce_while(value, {:ok, remaining}, fn nested, {:ok, left} ->
+      case expand_compiled_term(nested, validators, visiting, scopes, left) do
+        {:ok, next} -> {:cont, {:ok, next}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp expand_compiled_term(value, validators, visiting, scopes, remaining)
+       when is_tuple(value),
+       do: expand_compiled_term(Tuple.to_list(value), validators, visiting, scopes, remaining)
+
+  defp expand_compiled_term(_value, _validators, _visiting, _scopes, remaining),
+    do: {:ok, remaining}
 
   # JSON numbers compare by mathematical value, including nested enum/const
   # values and uniqueItems. The original input is never changed or returned.

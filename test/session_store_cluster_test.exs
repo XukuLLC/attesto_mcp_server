@@ -4,6 +4,7 @@ defmodule AttestoMCP.Server.SessionStoreClusterTest do
   import ExUnit.CaptureLog
 
   alias AttestoMCP.Server
+  alias AttestoMCP.Server.InteractionOwner
   alias AttestoMCP.Server.Registry
   alias AttestoMCP.Server.Session
   alias AttestoMCP.Server.SessionStore.ETS
@@ -130,10 +131,14 @@ defmodule AttestoMCP.Server.SessionStoreClusterTest do
   end
 
   test "session records round-trip, preserve extensions on update, and fail closed" do
-    principal = %{
-      "sub" => "alice",
-      "profile" => %URI{scheme: "https", host: "example.com", path: "/alice"}
-    }
+    principal =
+      InteractionOwner.from_context(%{
+        principal_binding: %{"sub" => "alice", "profile" => {:uri, "https://example.com/alice"}},
+        issuer: "https://issuer.example.com",
+        subject: "alice",
+        client_id: "client-a",
+        tenant: "tenant-a"
+      })
 
     session =
       Session.new(principal, "tenant-a")
@@ -146,9 +151,15 @@ defmodule AttestoMCP.Server.SessionStoreClusterTest do
     refute Map.has_key?(record, "streams")
     assert {:ok, restored} = Session.from_record(Map.put(record, "future_extension", 42))
     assert restored.id == session.id
-    assert restored.principal == session.principal
+    refute is_struct(restored.principal)
+    assert Session.same_principal?(restored, session.principal)
     assert restored.tenant == session.tenant
+    assert Session.same_tenant?(restored, session.tenant)
     assert restored.streams == %{}
+
+    assert {:ok, reencoded} = Session.to_record(restored)
+    assert reencoded["principal"] == record["principal"]
+    assert reencoded["tenant"] == record["tenant"]
 
     assert {:error, :unknown_record_version} =
              Session.from_record(Map.put(record, "format_version", 99))
@@ -189,6 +200,410 @@ defmodule AttestoMCP.Server.SessionStoreClusterTest do
     assert {:ok, updated} = ETS.load(store, {namespace, session.id})
     assert updated["future_extension"] == 42
   end
+
+  test "bindings encode structs as struct-free canonical data and reject every raw struct and fun on decode" do
+    session = Session.new("alice", "tenant-a")
+    assert {:ok, record} = Session.to_record(session)
+
+    # Plain maps with string "__struct__" keys are not structs and remain plain data.
+    plain_map = %{"__struct__" => "Elixir.DBConnection.Stream", "sub" => "alice"}
+    assert {:ok, plain_record} = Session.to_record(Session.new(plain_map, nil))
+    assert {:ok, restored_plain} = Session.from_record(plain_record)
+    assert restored_plain.principal == plain_map
+    assert Session.same_principal?(restored_plain, plain_map)
+
+    # Struct bindings (top-level or nested, including InteractionOwner and custom
+    # structs) are accepted on encode and stored as struct-free plain data.
+    uri = %URI{scheme: "https", host: "example.com", path: "/alice"}
+    other_uri = %URI{scheme: "https", host: "example.com", path: "/bob"}
+    owner_with_uri = InteractionOwner.from_binding(uri)
+
+    struct_bindings = [
+      uri,
+      %{"profile" => uri},
+      {:wrapped, uri},
+      [uri],
+      owner_with_uri,
+      InteractionOwner.from_binding("alice"),
+      %{__struct__: "Elixir.AttestoMCP.Server.InteractionOwner"},
+      %{__struct__: 123},
+      %{"$attesto_binding_v1" => "plain-map-collision"}
+    ]
+
+    for binding <- struct_bindings do
+      assert :ok = Session.validate_binding(binding)
+      assert {:ok, encoded_record} = Session.to_record(Session.new(binding, binding))
+
+      # Wire bytes contain no struct maps anywhere.
+      for field <- ["principal", "tenant"] do
+        decoded_raw =
+          encoded_record[field]
+          |> Base.url_decode64!(padding: false)
+          |> :erlang.binary_to_term([:safe])
+
+        refute contains_struct_key?(decoded_raw)
+      end
+
+      assert {:ok, restored} = Session.from_record(encoded_record)
+      refute contains_struct_key?(restored.principal)
+      refute contains_struct_key?(restored.tenant)
+      assert Session.same_principal?(restored, binding)
+      assert Session.same_tenant?(restored, binding)
+      refute Session.same_principal?(restored, other_uri)
+
+      # Re-encoding a restored session preserves the exact wire binding without double-wrapping.
+      assert {:ok, reencoded} = Session.to_record(restored)
+      assert reencoded["principal"] == encoded_record["principal"]
+      assert reencoded["tenant"] == encoded_record["tenant"]
+
+      # An adversarial plain map equal to the encoded envelope does not impersonate the struct.
+      refute Session.same_principal?(restored, restored.principal)
+    end
+
+    # Injectivity across Elixir term kinds accepted by `==`.
+    assert {:ok, uri_record} = Session.to_record(Session.new(uri, nil))
+    assert {:ok, restored_uri} = Session.from_record(uri_record)
+    refute Session.same_principal?(restored_uri, Map.from_struct(uri))
+
+    refute Session.same_principal?(
+             restored_uri,
+             Map.put(Map.from_struct(uri), "__struct__", "Elixir.URI")
+           )
+
+    assert {:ok, numeric_struct_record} =
+             Session.to_record(Session.new(%URI{scheme: "https", port: 443}, nil))
+
+    assert {:ok, restored_numeric_struct} = Session.from_record(numeric_struct_record)
+    assert Session.same_principal?(restored_numeric_struct, %URI{scheme: "https", port: 443.0})
+
+    assert {:ok, int_key_record} =
+             Session.to_record(Session.new(%{1 => uri}, nil))
+
+    assert {:ok, restored_int_key} = Session.from_record(int_key_record)
+    assert Session.same_principal?(restored_int_key, %{1 => uri})
+    refute Session.same_principal?(restored_int_key, %{1.0 => uri})
+
+    assert {:ok, atom_vs_string_record} =
+             Session.to_record(Session.new(InteractionOwner.from_binding(:ok), nil))
+
+    assert {:ok, restored_atom_owner} = Session.from_record(atom_vs_string_record)
+    assert Session.same_principal?(restored_atom_owner, InteractionOwner.from_binding(:ok))
+    refute Session.same_principal?(restored_atom_owner, InteractionOwner.from_binding("ok"))
+
+    refute Session.same_principal?(
+             restored_atom_owner,
+             InteractionOwner.from_binding({"a", "ok"})
+           )
+
+    assert {:ok, list_vs_tuple_record} =
+             Session.to_record(Session.new(InteractionOwner.from_binding([1, 2]), nil))
+
+    assert {:ok, restored_list_owner} = Session.from_record(list_vs_tuple_record)
+    assert Session.same_principal?(restored_list_owner, InteractionOwner.from_binding([1, 2]))
+    refute Session.same_principal?(restored_list_owner, InteractionOwner.from_binding({1, 2}))
+
+    # Nonportable terms (funs, pids, refs, improper lists, bitstrings, structs containing them)
+    # are rejected on both encode and raw decode.
+    nonportable_terms = [
+      &System.cmd/2,
+      self(),
+      make_ref(),
+      [1 | 2],
+      <<1::3>>,
+      %URI{scheme: "https", host: self()},
+      InteractionOwner.from_binding(&System.cmd/2)
+    ]
+
+    for term <- nonportable_terms do
+      assert {:error, :nonportable_binding} = Session.validate_binding(term)
+      assert {:error, :nonportable_binding} = Session.to_record(%{session | principal: term})
+
+      raw_encoded = term |> :erlang.term_to_binary() |> Base.url_encode64(padding: false)
+
+      for field <- ["principal", "tenant"] do
+        assert {:error, :invalid_binding} =
+                 Session.from_record(Map.put(record, field, raw_encoded))
+      end
+    end
+
+    # Raw ETF for ANY struct (including InteractionOwner and DBConnection.Stream)
+    # is rejected before binary_to_term on decode.
+    forged_stream = %{
+      __struct__: DBConnection.Stream,
+      conn: :fake,
+      query: :fake,
+      params: [],
+      opts: [log: {System, :cmd, ["id", []]}]
+    }
+
+    raw_struct_terms = [
+      uri,
+      %{"profile" => uri},
+      {:wrapped, uri},
+      [uri],
+      InteractionOwner.from_binding("alice"),
+      owner_with_uri,
+      forged_stream,
+      InteractionOwner.from_binding(forged_stream),
+      %{__struct__: "Elixir.AttestoMCP.Server.InteractionOwner"},
+      %{__struct__: 123}
+    ]
+
+    for raw_struct <- raw_struct_terms do
+      raw_encoded =
+        raw_struct
+        |> :erlang.term_to_binary()
+        |> Base.url_encode64(padding: false)
+
+      for field <- ["principal", "tenant"] do
+        assert {:error, :invalid_binding} =
+                 Session.from_record(Map.put(record, field, raw_encoded))
+      end
+    end
+
+    # A forged struct whose module atom is not loaded in this VM is rejected as
+    # :invalid_binding (never :binding_unavailable) without creating the atom.
+    unloaded_module = "Elixir.AttestoMCPServerForgedStructFixture9f2c7e"
+
+    assert_raise ArgumentError, fn ->
+      :erlang.binary_to_existing_atom(unloaded_module, :utf8)
+    end
+
+    encode_atom = fn name -> <<119, byte_size(name), name::binary>> end
+    encode_nil = encode_atom.("nil")
+
+    unloaded_struct_etf =
+      <<131, 116, 1::unsigned-big-32, encode_atom.("__struct__")::binary,
+        encode_atom.(unloaded_module)::binary>>
+      |> Base.url_encode64(padding: false)
+
+    assert {:error, :invalid_binding} =
+             Session.from_record(Map.put(record, "principal", unloaded_struct_etf))
+
+    assert_raise ArgumentError, fn ->
+      :erlang.binary_to_existing_atom(unloaded_module, :utf8)
+    end
+
+    # Raw ETF for InteractionOwner (in any key order, or with an unavailable atom)
+    # is rejected as :invalid_binding so no struct is ever materialised on decode.
+    owner_mod = encode_atom.("Elixir.AttestoMCP.Server.InteractionOwner")
+
+    reordered_owner_etf =
+      <<131, 116, 6::unsigned-big-32, encode_atom.("principal_binding")::binary,
+        encode_atom.("ok")::binary, encode_atom.("issuer")::binary, encode_nil::binary,
+        encode_atom.("subject")::binary, encode_nil::binary, encode_atom.("client_id")::binary,
+        encode_nil::binary, encode_atom.("tenant")::binary, encode_nil::binary,
+        encode_atom.("__struct__")::binary, owner_mod::binary>>
+      |> Base.url_encode64(padding: false)
+
+    assert {:error, :invalid_binding} =
+             Session.from_record(Map.put(record, "principal", reordered_owner_etf))
+
+    absent_binding_atom = "attesto_mcp_server_owner_binding_absent_fixture_9f2c7e"
+
+    owner_with_unavailable_atom_etf =
+      <<131, 116, 6::unsigned-big-32, encode_atom.("__struct__")::binary, owner_mod::binary,
+        encode_atom.("principal_binding")::binary, encode_atom.(absent_binding_atom)::binary,
+        encode_atom.("issuer")::binary, encode_nil::binary, encode_atom.("subject")::binary,
+        encode_nil::binary, encode_atom.("client_id")::binary, encode_nil::binary,
+        encode_atom.("tenant")::binary, encode_nil::binary>>
+      |> Base.url_encode64(padding: false)
+
+    assert {:error, :invalid_binding} =
+             Session.from_record(Map.put(record, "principal", owner_with_unavailable_atom_etf))
+  end
+
+  test "rolling deploy preserves 3.15.1 struct-bearing fixtures without deletion or rewrite" do
+    fixture_dir = Path.expand("fixtures/session_records_3_15_1", __DIR__)
+    now = System.system_time(:millisecond)
+
+    load_fixture = fn name ->
+      fixture_dir
+      |> Path.join(name)
+      |> File.read!()
+      |> Jason.decode!()
+      |> Map.merge(%{"created_at_ms" => now, "last_seen_ms" => now})
+    end
+
+    {:ok, store} = start_supervised(ETS)
+    namespace = unique_namespace()
+
+    {:ok, server} =
+      start_supervised(
+        {Server, session_store: {RecordingStore, {store, self()}}, session_namespace: namespace}
+      )
+
+    # Plain-data 3.15.1 fixtures remain byte-compatible and continue working across nodes.
+    plain_string = load_fixture.("plain_string.json")
+    plain_map = load_fixture.("plain_map.json")
+
+    assert :ok = ETS.save(store, {namespace, plain_string["id"]}, plain_string)
+    assert :ok = ETS.save(store, {namespace, plain_map["id"]}, plain_map)
+
+    assert {:ok, restored_string} =
+             Server.get_session(server, plain_string["id"], "alice", "tenant-a")
+
+    assert restored_string.principal == "alice"
+    assert restored_string.tenant == "tenant-a"
+
+    assert {:ok, restored_map} =
+             Server.get_session(
+               server,
+               plain_map["id"],
+               %{"sub" => "alice", "roles" => ["admin"]},
+               nil
+             )
+
+    assert restored_map.principal == %{"sub" => "alice", "roles" => ["admin"]}
+
+    refreshed_at = now + 500
+
+    for fixture <- [plain_string, plain_map] do
+      key = {namespace, fixture["id"]}
+      assert {:ok, updated} = ETS.update_ttl(store, key, refreshed_at)
+      assert updated["last_seen_ms"] == refreshed_at
+      assert {:ok, ^updated} = ETS.load(store, key)
+    end
+
+    # Struct-bearing 3.15.1 fixtures are rejected before binary_to_term, treated
+    # as not found, and neither deleted nor rewritten until they expire on TTL.
+    legacy_struct_cases = [
+      {"http_interaction_owner.json",
+       InteractionOwner.from_context(%{
+         principal_binding: "usr_123",
+         issuer: "https://auth.example.com",
+         subject: "usr_123",
+         client_id: "client-1",
+         tenant: "tenant-a"
+       }), "tenant-a"},
+      {"http_struct_principal.json",
+       InteractionOwner.from_context(%{
+         principal_binding: %URI{scheme: "https", host: "example.com", path: "/alice"},
+         issuer: "https://auth.example.com",
+         subject: "usr_123",
+         client_id: "client-1",
+         tenant: "tenant-a"
+       }), "tenant-a"},
+      {"stdio_uri_principal.json", %URI{scheme: "https", host: "example.com", path: "/principal"},
+       nil}
+    ]
+
+    for {filename, principal, tenant} <- legacy_struct_cases do
+      record = load_fixture.(filename)
+      key = {namespace, record["id"]}
+
+      assert {:error, :invalid_binding} = Session.from_record(record)
+      assert :ok = ETS.save(store, key, record)
+
+      assert {:error, :not_found} = Server.get_session(server, record["id"], principal, tenant)
+      assert {:ok, ^record} = ETS.load(store, key)
+      refute_receive {:session_store_delete, ^key}, 50
+
+      assert {:error, :not_found} = Server.peek_session(server, record["id"], principal, tenant)
+      assert {:ok, ^record} = ETS.load(store, key)
+      refute_receive {:session_store_delete, ^key}, 50
+
+      assert {:error, :not_found} = Server.touch_session(server, record["id"])
+      assert {:ok, ^record} = ETS.load(store, key)
+      refute_receive {:session_store_delete, ^key}, 50
+
+      assert {:ok, ^record} = ETS.update_ttl(store, key, now + 500)
+      assert {:ok, ^record} = ETS.load(store, key)
+
+      assert :ok = Server.mark_initialized(server, record["id"])
+      assert {:ok, ^record} = ETS.load(store, key)
+      refute_receive {:session_store_delete, ^key}, 50
+
+      assert {:error, :invalid_version} =
+               Server.set_session_version(server, record["id"], @legacy)
+
+      assert {:ok, ^record} = ETS.load(store, key)
+      refute_receive {:session_store_delete, ^key}, 50
+
+      # Unexpired rows are not removed by cleanup.
+      assert {:ok, []} = ETS.cleanup_expired(store)
+      assert {:ok, ^record} = ETS.load(store, key)
+
+      # Once its TTL passes, normal expiry cleanup and update_ttl reclaim the row.
+      expired_record = Map.merge(record, %{"created_at_ms" => 0, "last_seen_ms" => 0})
+      assert :ok = ETS.save(store, key, expired_record)
+      assert :not_found = ETS.update_ttl(store, key, now)
+      assert :not_found = ETS.load(store, key)
+
+      assert :ok = ETS.save(store, key, expired_record)
+      assert {:ok, expired_keys} = ETS.cleanup_expired(store)
+      assert key in expired_keys
+      assert :not_found = ETS.load(store, key)
+    end
+  end
+
+  test "cluster store enforces per-principal session limits and updates for struct principals" do
+    {:ok, store} = start_supervised(ETS)
+    namespace = unique_namespace()
+
+    {:ok, server} =
+      start_supervised(
+        {Server,
+         session_store: {ETS, store}, session_namespace: namespace, max_sessions_per_principal: 1}
+      )
+
+    principal =
+      InteractionOwner.from_context(%{
+        principal_binding: %URI{scheme: "https", host: "users.example.com", path: "/alice"},
+        issuer: "https://issuer.example.com",
+        subject: "alice",
+        client_id: "client-a",
+        tenant: "tenant-a"
+      })
+
+    assert {:ok, session} = Server.new_session(server, principal, "tenant-a")
+    assert {:error, :session_limit} = Server.new_session(server, principal, "tenant-a")
+    assert {:ok, 1} = ETS.count_active_for_principal(store, namespace, principal)
+
+    assert :ok =
+             Server.negotiate_session(
+               server,
+               session.id,
+               principal,
+               "tenant-a",
+               @legacy,
+               %{"sampling" => %{}}
+             )
+
+    assert :ok = Server.mark_initialized(server, session.id)
+    assert {:ok, restored} = Server.get_session(server, session.id, principal, "tenant-a")
+    assert restored.initialized
+    assert restored.version == @legacy
+    assert Session.same_principal?(restored, principal)
+    refute contains_struct_key?(restored.principal)
+
+    assert :ok =
+             Server.subscribe_resource(
+               server,
+               session.id,
+               principal,
+               "tenant-a",
+               "urn:struct-item"
+             )
+
+    assert :ok = Server.delete_session(server, session.id)
+    assert {:ok, 0} = ETS.count_active_for_principal(store, namespace, principal)
+  end
+
+  defp contains_struct_key?(term) when is_map(term) do
+    is_map_key(term, :__struct__) or
+      Enum.any?(term, fn {key, value} ->
+        contains_struct_key?(key) or contains_struct_key?(value)
+      end)
+  end
+
+  defp contains_struct_key?(term) when is_list(term),
+    do: Enum.any?(term, &contains_struct_key?/1)
+
+  defp contains_struct_key?(term) when is_tuple(term),
+    do: term |> Tuple.to_list() |> Enum.any?(&contains_struct_key?/1)
+
+  defp contains_struct_key?(_term), do: false
 
   test "safe restoration distinguishes an atom absent on this node" do
     # Hand-built ETF keeps this fixture free of String.to_atom/1. The atom
@@ -350,12 +765,13 @@ defmodule AttestoMCP.Server.SessionStoreClusterTest do
     assert preserved["principal"] == unavailable["principal"]
 
     assert {:error, :not_found} = Server.touch_session(server, session.id)
-    assert {:ok, preserved} = ETS.load(store, key)
-    assert preserved["principal"] == unavailable["principal"]
+    assert {:ok, ^unavailable} = ETS.load(store, key)
+
+    assert {:ok, ^unavailable} = ETS.update_ttl(store, key, unavailable["last_seen_ms"] + 500)
+    assert {:ok, ^unavailable} = ETS.load(store, key)
 
     assert :ok = Server.mark_initialized(server, session.id)
-    assert {:ok, preserved} = ETS.load(store, key)
-    assert preserved["principal"] == unavailable["principal"]
+    assert {:ok, ^unavailable} = ETS.load(store, key)
   end
 
   test "server accepts a store touch that retains a newer timestamp" do

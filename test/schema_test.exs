@@ -512,4 +512,152 @@ defmodule AttestoMCP.Server.SchemaTest do
                }
              })
   end
+
+  test "rejects exponential $ref fan-out at compile and tool registration within the node cap" do
+    doubling_schema = fn levels ->
+      defs =
+        Map.new(0..(levels - 1), fn index ->
+          definition =
+            if index == levels - 1 do
+              %{"type" => "integer"}
+            else
+              %{
+                "allOf" => [
+                  %{"$ref" => "#/$defs/l#{index + 1}"},
+                  %{"$ref" => "#/$defs/l#{index + 1}"}
+                ]
+              }
+            end
+
+          {"l#{index}", definition}
+        end)
+
+      %{
+        "type" => "object",
+        "properties" => %{"x" => %{"$ref" => "#/$defs/l0"}},
+        "$defs" => defs
+      }
+    end
+
+    # 8 levels expands to 2^8 - 1 = 255 $ref resolutions (within the 500-expansion cap).
+    assert :ok = Schema.validate_schema(doubling_schema.(8))
+
+    # 9 levels (2^9 - 1 = 511) and 22 levels (2^22 - 1) fit in 500 nodes but exceed the cap.
+    assert {:error, :schema_too_complex} = Schema.validate_schema(doubling_schema.(9))
+    assert {:error, :schema_too_complex} = Schema.validate_schema(doubling_schema.(22))
+
+    # Draft-07 doubling chains are refused by the same expansion bound.
+    draft7_doubling =
+      %{
+        "$schema" => "http://json-schema.org/draft-07/schema#",
+        "definitions" =>
+          Map.new(0..9, fn index ->
+            definition =
+              if index == 9 do
+                %{"type" => "integer"}
+              else
+                %{
+                  "allOf" => [
+                    %{"$ref" => "#/definitions/l#{index + 1}"},
+                    %{"$ref" => "#/definitions/l#{index + 1}"}
+                  ]
+                }
+              end
+
+            {"l#{index}", definition}
+          end),
+        "$ref" => "#/definitions/l0"
+      }
+
+    assert {:error, :schema_too_complex} = Schema.validate_schema(draft7_doubling)
+
+    # Exact compile-time count boundary: 20 properties * (1 + 24 chain hops) = 500 expansions.
+    chain_defs =
+      Map.new(0..24, fn index ->
+        definition =
+          if index == 24,
+            do: %{"type" => "integer"},
+            else: %{"$ref" => "#/$defs/d#{index + 1}"}
+
+        {"d#{index}", definition}
+      end)
+
+    at_limit_props = Map.new(1..20, fn i -> {"p#{i}", %{"$ref" => "#/$defs/d0"}} end)
+    at_limit_schema = %{"type" => "object", "properties" => at_limit_props, "$defs" => chain_defs}
+    assert :ok = Schema.validate_schema(at_limit_schema)
+
+    over_limit_schema =
+      put_in(at_limit_schema, ["properties", "extra"], %{"$ref" => "#/$defs/d24"})
+
+    assert {:error, :schema_too_complex} = Schema.validate_schema(over_limit_schema)
+
+    # Tool registration rejects the 22-level doubling chain immediately.
+    {:ok, server} = start_supervised(AttestoMCP.Server)
+
+    assert {:error, {:invalid_schema, :schema_too_complex}} =
+             AttestoMCP.Server.register_tool(server, "fanout_tool", %{
+               description: "Exponential ref fan-out",
+               input_schema: doubling_schema.(22),
+               handler: fn params, _ctx -> {:ok, params} end
+             })
+
+    # Legitimate recursive tree schemas and embedded meta-schema refs stay accepted.
+    recursive_tree = %{
+      "type" => "object",
+      "$defs" => %{
+        "node" => %{
+          "type" => "object",
+          "properties" => %{
+            "value" => %{"type" => "string"},
+            "children" => %{"type" => "array", "items" => %{"$ref" => "#/$defs/node"}}
+          }
+        }
+      },
+      "properties" => %{"root" => %{"$ref" => "#/$defs/node"}}
+    }
+
+    assert :ok = Schema.validate_schema(recursive_tree)
+    assert :ok = Schema.validate(%{"root" => %{"value" => "a", "children" => []}}, recursive_tree)
+
+    assert :ok =
+             Schema.validate_schema(%{
+               "type" => "object",
+               "properties" => %{
+                 "meta" => %{"$ref" => "https://json-schema.org/draft/2020-12/schema"}
+               }
+             })
+  end
+
+  test "enforces a per-validation $ref resolution count limit" do
+    max_resolutions = Schema.max_ref_resolutions()
+
+    array_ref_schema = %{
+      "type" => "array",
+      "items" => %{"$ref" => "#/$defs/item"},
+      "$defs" => %{"item" => %{"type" => "integer"}}
+    }
+
+    assert :ok = Schema.validate(List.duplicate(1, max_resolutions), array_ref_schema)
+
+    assert {:error, :ref_resolution_limit} =
+             Schema.validate(List.duplicate(1, max_resolutions + 1), array_ref_schema)
+
+    # A cyclic schema whose per-level branching multiplies at runtime stops at the resolution cap.
+    cyclic_branching = %{
+      "$defs" => %{
+        "node" => %{
+          "type" => "object",
+          "properties" => %{
+            "next" => %{"allOf" => [%{"$ref" => "#/$defs/node"}, %{"$ref" => "#/$defs/node"}]}
+          }
+        }
+      },
+      "$ref" => "#/$defs/node"
+    }
+
+    assert :ok = Schema.validate_schema(cyclic_branching)
+
+    nested_input = Enum.reduce(1..20, %{}, fn _, acc -> %{"next" => acc} end)
+    assert {:error, :ref_resolution_limit} = Schema.validate(nested_input, cyclic_branching)
+  end
 end

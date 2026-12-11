@@ -1,5 +1,5 @@
 Mix.install(
-  [{:attesto_mcp_server, path: Path.expand("..", __DIR__)}, {:bandit, "~> 1.6"}],
+  [{:attesto_mcp_server, path: Path.expand("..", __DIR__)}, {:bandit, ">= 1.14.1 and < 2.0.0"}],
   force: true
 )
 

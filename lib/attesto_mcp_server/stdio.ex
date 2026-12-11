@@ -6,6 +6,7 @@ defmodule AttestoMCP.Server.Stdio do
 
   @legacy "2025-11-25"
   @legacy_versions [@legacy, "2025-06-18"]
+  @frame_chunk_bytes 1_024
   @adapter_only_options [
     :context,
     :input,
@@ -175,20 +176,21 @@ defmodule AttestoMCP.Server.Stdio do
   end
 
   defp read_bounded_frame(max) when is_integer(max) and max > 0 do
-    read_bounded_frame(max, [], 0, false)
+    read_bounded_frame(max, [], [], 0, 0, false)
   end
 
   # Keep the one-byte read contract for live pipes (a larger IO.read can wait
-  # for the requested size on OTP 27), but retain chunks as iodata.  Repeated
-  # binary concatenation here made a near-limit frame quadratic on the floor
-  # runtime and could make the peer close before the response was produced.
-  defp read_bounded_frame(max, chunks, size, discarding) do
+  # for the requested size on OTP 27). Flush pending reads into binary chunks
+  # every @frame_chunk_bytes bytes so accumulation stays linear in time while
+  # keeping retained memory proportional to the frame size rather than one list
+  # cell and one heap binary per input byte.
+  defp read_bounded_frame(max, chunks, pending, pending_size, size, discarding) do
     case IO.read(:stdio, 1) do
       :eof ->
         cond do
           discarding -> {:oversized, :message_too_large}
           size == 0 -> :eof
-          true -> IO.iodata_to_binary(Enum.reverse(chunks))
+          true -> finalize_frame(chunks, pending)
         end
 
       {:error, reason} ->
@@ -197,21 +199,39 @@ defmodule AttestoMCP.Server.Stdio do
       "\n" ->
         if discarding or size + 1 > max,
           do: {:oversized, :message_too_large},
-          else: IO.iodata_to_binary(Enum.reverse(["\n" | chunks]))
+          else: finalize_frame(chunks, ["\n" | pending])
 
       chunk when is_binary(chunk) ->
         if discarding do
-          read_bounded_frame(max, [], 0, true)
+          read_bounded_frame(max, [], [], 0, 0, true)
         else
-          next_size = size + byte_size(chunk)
+          chunk_bytes = byte_size(chunk)
+          next_size = size + chunk_bytes
 
           if next_size > max do
-            read_bounded_frame(max, [], 0, true)
+            read_bounded_frame(max, [], [], 0, 0, true)
           else
-            read_bounded_frame(max, [chunk | chunks], next_size, false)
+            next_pending = [chunk | pending]
+            next_pending_size = pending_size + chunk_bytes
+
+            if next_pending_size >= @frame_chunk_bytes do
+              flushed = IO.iodata_to_binary(Enum.reverse(next_pending))
+              read_bounded_frame(max, [flushed | chunks], [], 0, next_size, false)
+            else
+              read_bounded_frame(max, chunks, next_pending, next_pending_size, next_size, false)
+            end
           end
         end
     end
+  end
+
+  defp finalize_frame(chunks, []) do
+    chunks |> Enum.reverse() |> IO.iodata_to_binary()
+  end
+
+  defp finalize_frame(chunks, pending) do
+    tail = pending |> Enum.reverse() |> IO.iodata_to_binary()
+    [tail | chunks] |> Enum.reverse() |> IO.iodata_to_binary()
   end
 
   defp loop(server, context, opts, max, reader, reader_monitor, pending) do

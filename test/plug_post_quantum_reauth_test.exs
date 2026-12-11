@@ -15,23 +15,9 @@ defmodule AttestoMCP.Server.PlugPostQuantumReauthTest do
   @issuer "https://auth.example.com"
   @alt_issuer "https://alt-auth.example.com"
   @skip_mldsa (fn ->
-                 otp_major = System.otp_release() |> String.to_integer()
-
-                 openssl_35_plus? =
-                   case :crypto.info_lib() do
-                     [{_, version_int, _} | _] when is_integer(version_int) ->
-                       version_int >= 0x30500000
-
-                     _ ->
-                       false
-                   end
-
-                 pq_advertised_capable? =
-                   Attesto.CryptoAudit.capabilities().mldsa != [] or
-                     (otp_major >= 29 and openssl_35_plus?)
-
+                 pq_advertised_capable? = Attesto.CryptoAudit.capabilities().mldsa != []
                  require_pq? = System.get_env("ATTESTO_REQUIRE_PQ") in ["1", "true"]
-                 mldsa_65_supported? = MLDSA.supported?("ML-DSA-65")
+                 mldsa_65_supported? = "ML-DSA-65" in MLDSA.supported_algorithms()
 
                  not mldsa_65_supported? and not pq_advertised_capable? and not require_pq?
                end).()
@@ -324,7 +310,7 @@ defmodule AttestoMCP.Server.PlugPostQuantumReauthTest do
 
   describe "ML-DSA-65 per-mount post_quantum_signatures delivery re-verification" do
     if @skip_mldsa do
-      @tag skip: "ML-DSA-65 requires OTP 29+ linked to OpenSSL 3.5+"
+      @tag skip: "ML-DSA-65 is supported on OTP 28.5 or later linked to OpenSSL 3.5 or later"
     end
 
     @tag :post_quantum
@@ -428,7 +414,7 @@ defmodule AttestoMCP.Server.PlugPostQuantumReauthTest do
     end
 
     if @skip_mldsa do
-      @tag skip: "ML-DSA-65 requires OTP 29+ linked to OpenSSL 3.5+"
+      @tag skip: "ML-DSA-65 is supported on OTP 28.5 or later linked to OpenSSL 3.5 or later"
     end
 
     @tag :post_quantum
@@ -491,7 +477,7 @@ defmodule AttestoMCP.Server.PlugPostQuantumReauthTest do
     end
 
     if @skip_mldsa do
-      @tag skip: "ML-DSA-65 requires OTP 29+ linked to OpenSSL 3.5+"
+      @tag skip: "ML-DSA-65 is supported on OTP 28.5 or later linked to OpenSSL 3.5 or later"
     end
 
     @tag :post_quantum

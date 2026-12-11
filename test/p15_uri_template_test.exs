@@ -26,7 +26,7 @@ defmodule AttestoMCP.Server.P15URITemplateTest do
   end
 
   defp aggregate_budget_uri do
-    "urn:hostile/" <> String.duplicate("%61/a/", 680) <> "y"
+    "urn:hostile/" <> String.duplicate("%20/a/", 680) <> "y"
   end
 
   defp aggregate_budget_templates(count) do

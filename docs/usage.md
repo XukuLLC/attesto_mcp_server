@@ -82,9 +82,14 @@ Handlers receive that complete loaded value as `context.principal` and
 
 By default, the loaded principal also remains the identity used for ownership,
 session and subscription isolation, cursors, and rate/concurrency accounting.
-For a loaded struct or any value with fields that can differ between loads,
-configure the Plug's `principal_binding` callback. It receives the loaded
-principal and returns the stable identity term directly:
+Struct principals work out of the box without configuring `principal_binding`:
+at the session-store boundary, any struct-bearing binding is converted into a
+struct-free canonical plain-data form for persistence and comparison, while
+handlers still receive the original struct in `context.principal` and
+`context.principal_binding`. For a loaded struct or any value whose fields can
+differ between loads (such as timestamps or preloaded associations), configure
+the Plug's `principal_binding` callback. It receives the loaded principal and
+returns a small stable identity term directly:
 
 ```elixir
 forward "/mcp", AttestoMCP.Server.Plug,
@@ -108,14 +113,16 @@ Invalid returns and callback failures stop the request with a generic internal
 error before a POST body is read. The derived value is available to handlers as
 `context.principal_binding`; the complete principal is not replaced.
 
-The durable record format remains version 1. HTTP sessions now store a complete
-`AttestoMCP.Server.InteractionOwner` in the existing `"principal"` field: the
-custom binding plus verified issuer, subject, OAuth client and tenant. A new
-owner does not match an older principal-only row. Drain those clients or let
-their sessions expire and reconnect when upgrading; see
-[the migration notes](migration.md#34-hardening). Modern continuation
-tokens and URL approvals also use the complete owner. Handlers still receive
-the original loaded principal and the separate custom binding.
+The durable record format remains version 1. HTTP sessions bind to a complete
+`AttestoMCP.Server.InteractionOwner` in the existing `"principal"` field (the
+custom or default binding plus verified issuer, subject, OAuth client and
+tenant), encoded in the store as struct-free canonical plain data so no struct
+is ever decoded from session-store bytes. Restored `%AttestoMCP.Server.Session{}`
+records carry that struct-free comparison value in `session.principal`, while
+handlers still receive the original loaded principal and the separate custom
+binding. Modern continuation tokens and URL approvals also use the complete
+owner. See [the migration notes](migration.md#rolling-deploy-from-3151-struct-free-session-bindings)
+for rolling-deploy details.
 
 With `attesto_phoenix` already declared directly by the host, run:
 
@@ -495,7 +502,7 @@ dependency:
 defp deps do
   [
     {:attesto_mcp_server, "~> 3.15"},
-    {:bandit, "~> 1.6"}
+    {:bandit, ">= 1.14.1 and < 2.0.0"}
   ]
 end
 ```
@@ -623,7 +630,7 @@ request exactly the hint receive only the method's minimum. On a server that
 filters listings by scope, they cannot see hidden tools and receive no
 `403 insufficient_scope` for them to trigger step-up authorization.
 
-The package requires `attesto_mcp >= 2.14.0 and < 3.0.0` and calls the public
+The package requires `attesto_mcp >= 2.15.0 and < 3.0.0` and calls the public
 `ProtectResource.prepare/1`, `authenticate/2`, and `authorize/3` contract
 directly. It shares the Origin check with
 `AttestoMCP.Plug.Authenticate.origin_allowed?/2`.
@@ -683,16 +690,25 @@ def dpop_htu(%Plug.Conn{request_path: "/mcp"}), do: "https://mcp.example.com/mcp
 def dpop_htu(_conn), do: nil
 ```
 
-Per-delivery subscription reauthorization requires an executable
-`%Attesto.Config{}` through `auth: [config: ...]`. It re-verifies the captured
-access token's validity, audience, sender binding, applicable scopes, and any
-matched resource definition scopes before modern or session-bound
-subscription-notification delivery.
+Per-delivery subscription reauthorization uses an executable
+`%Attesto.Config{}` through `auth: [config: ...]`. It calls
+`Attesto.Token.verify/3` directly to re-verify the captured access token's
+validity, audience, sender binding, applicable scopes, and any matched resource
+definition scopes before modern or session-bound subscription-notification
+delivery; a custom `:verify` callback in `:auth` options runs only when the
+HTTP request or stream opens and is not called per delivery. When `:verify` is
+used, the authentication plug checks the returned claims for sender
+confirmation only and does not re-check the `aud` claim, so a callback that
+returns claims bearing another service's `aud` passes; the callback is handed
+`:trusted_audiences` in its options and must check the token's audience against
+`:trusted_audiences`.
 Comparisons with the opening token actor, principal binding, and tenant preserve
 the authenticated stream's ownership snapshot, including legacy GET SSE streams
 when selecting a live stream for server-initiated requests. When `:principal` is configured,
 the server invokes it again with the freshly verified claims and the established
-sender context before each matching event. The Phoenix integration therefore
+sender context before each matching event. Put token revocation and live subject
+checks in `:principal` rather than in `:verify` so they apply to every delivery
+on open streams. The Phoenix integration therefore
 rechecks token revocation and reloads the principal for every delivery. Keep
 those lookups indexed and bounded; rejection, an invalid return, or a callback
 failure suppresses the event. Mount authorization still runs only when the
@@ -852,6 +868,13 @@ default. Set `schema_formats: false` in the server options to treat `format`
 as an annotation for these schemas. Elicitation URLs and form responses always
 enforce their formats. Direct `Schema.validate/3` callers can select annotation
 semantics with `formats: false`; its default remains assertion semantics.
+
+Per JSON Schema, JSON numbers with a zero fractional part (such as `1.0` or
+`1e2`) satisfy `"type": "integer"` and integer `enum` entries. Because
+validation runs on a normalized copy without coercing the decoded request map,
+those values reach tool handlers as Elixir floats (`1.0`, `100.0`) rather than
+integers. Handlers with `is_integer/1` guards or calls to integer-only
+functions should check or convert float values explicitly.
 
 Tool output content, prompt messages, and resource contents are checked before
 they reach the wire. Supported content includes text, Base64 image/audio,
@@ -1128,7 +1151,8 @@ when `context_builder` is configured, its result is available as
 This callback controls all catalog results (`tools/list`, `resources/list`,
 `resources/templates/list`, and `prompts/list`) and all definition lookups
 (`tools/call`, `resources/read`, `prompts/get`, and
-`completion/complete`). A literal `true` permits the definition. `false`, any
+`completion/complete`); it does not filter `resources/subscribe` or
+resource-update notification delivery (see below). A literal `true` permits the definition. `false`, any
 other return value, or a raise, throw, or exit denies it. Catalog methods omit
 a denied definition. Lookup methods return the same method-specific unknown
 result as an unregistered definition, including across modern and session-bound
@@ -1250,7 +1274,13 @@ scopes and authorization callback. Selected-definition methods resolve the
 requested tool, exact static resource, or first matching URI template before
 authorizing that definition through the prepared Attesto boundary; denial is
 the normal neutral unknown result and cannot invoke a handler or consume an
-MRTR retry state. The policy is opt-in and only supports the five methods
+MRTR retry state. For `resources/read` in both default mode and
+`:selected_definition` mode, registered static URIs and request URIs are
+normalized per RFC 3986 section 6.2.2 (decoding percent-encoded unreserved
+characters, uppercasing remaining percent-encoding hex digits, lowercasing the
+scheme, and refusing malformed percent-encoding) before static lookup and
+template matching, and an exact static match shadows templates even when the
+caller is denied access to that static resource. The policy is opt-in and only supports the five methods
 shown. Omitted policy retains generic method scopes, empty `scope_map` entries
 retain their documented defaults, and a policy method cannot overlap
 `scope_map` even with an empty list. An explicit Plug `scope_map` replaces the
@@ -1503,12 +1533,19 @@ session_namespace: "primary-mcp"
 
 Records are bounded versioned maps produced by
 `AttestoMCP.Server.Session.to_record/1`; adapters preserve unknown fields and
-perform update/TTL/cleanup atomically. Principal and tenant bindings are opaque
-BEAM terms with defensive limits: pids, ports, references, functions, bindings
-deeper than 32 levels, bindings with more than 10,000 nodes, and encoded
-bindings larger than 64 KiB are rejected. The server stops if a monitored store
-process is lost; adapters with non-process handles fail closed when an operation
-cannot reach their backend.
+perform update/TTL/cleanup atomically. Principal and tenant bindings are
+bounded BEAM terms: pids, ports, references, functions, improper lists,
+non-byte-aligned bitstrings, bindings deeper than 32 levels, bindings with more
+than 10,000 nodes, and encoded bindings larger than 64 KiB are rejected. Plain
+data without structs is stored directly; any binding containing a struct is
+converted into a struct-free canonical plain-data representation before
+encoding, and the pre-decode ETF scanner refuses every map with an atom
+`:__struct__` key so no struct is ever materialised from persisted bytes. When
+a node encounters a record whose binding it cannot decode (such as an absent
+atom or a legacy struct-encoded record from 3.15.1), it treats the session as
+not found and leaves the stored row untouched until its TTL expires. The server
+stops if a monitored store process is lost; adapters with non-process handles
+fail closed when an operation cannot reach their backend.
 
 For multiple Erlang nodes, add `session_clustered: true` with a genuinely
 shared adapter, explicit namespace, and one shared `cursor_secret` on every
@@ -1704,6 +1741,18 @@ proxy or hosting platform caps the total duration of a request, set
 `subscription_timeout` below that cap, with room for the time the request
 spends before and during dispatch, so the stream ends with its final
 response instead of being cut off.
+
+Open `subscriptions/listen` streams are not counted against `max_concurrency`
+or `per_principal_concurrency` once dispatch returns, and have no separate
+per-principal or global stream cap of their own. Under default settings, the
+effective upper bound is `rate_limits.subscriptions` (100 opens per 60 seconds
+per principal and address) multiplied by `subscription_timeout` (300 seconds),
+or up to about 500 concurrent open streams per principal and address. Each open
+stream retains roughly 83 KiB with a small filter and up to roughly 1.1 MiB
+with a maximum filter of 128 resource URIs at 4,096 bytes each—up to roughly
+550 MiB per principal and address at the default bound. Operators can lower
+that ceiling by reducing `rate_limits.subscriptions` or `subscription_timeout`
+and by capping concurrent connections at the HTTP server or reverse proxy.
 
 Stdio hosts supply granted scopes through `Stdio.run/2`'s `:scopes` option or
 the context map. Custom transports put the granted scope list in the dispatch

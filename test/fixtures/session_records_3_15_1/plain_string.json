@@ -1,0 +1,15 @@
+{
+  "absolute_timeout_ms": 86400000,
+  "client_capabilities": {},
+  "created_at_ms": 1700000000000,
+  "format_version": 1,
+  "id": "fixture-plain_string",
+  "idle_timeout_ms": 1800000,
+  "initialized": true,
+  "last_seen_ms": 1700000000000,
+  "logging_level": null,
+  "principal": "g20AAAAFYWxpY2U",
+  "protocol_version": "2025-11-25",
+  "resource_subscriptions": {},
+  "tenant": "g20AAAAIdGVuYW50LWE"
+}

@@ -228,7 +228,7 @@ defmodule AttestoMCP.Server.SchemaCacheTest do
     assert :miss = Cache.get(key)
   end
 
-  test "cached recursive compositions still have a validation deadline" do
+  test "exponential $ref fan-out is rejected before caching and cached cyclic schemas stay bounded" do
     definitions =
       Map.new(0..22, fn index ->
         schema =
@@ -243,11 +243,29 @@ defmodule AttestoMCP.Server.SchemaCacheTest do
       end)
 
     schema = %{"$defs" => definitions, "$ref" => "#/$defs/n0", "title" => unique_title()}
-    assert :ok = Schema.validate_schema(schema)
-    assert {:ok, %JSV.Root{}} = Cache.get({schema, true, Schema.default_instance_bytes()})
+    assert {:error, :schema_too_complex} = Schema.validate_schema(schema)
+    assert :miss = Cache.get({schema, true, Schema.default_instance_bytes()})
 
-    assert {:error, :schema_validation_timeout} =
-             Task.async(fn -> Schema.validate(1, schema) end) |> Task.await(10_000)
+    cyclic = %{
+      "title" => unique_title(),
+      "$defs" => %{
+        "node" => %{
+          "type" => "object",
+          "properties" => %{
+            "next" => %{"allOf" => [%{"$ref" => "#/$defs/node"}, %{"$ref" => "#/$defs/node"}]}
+          }
+        }
+      },
+      "$ref" => "#/$defs/node"
+    }
+
+    assert :ok = Schema.validate_schema(cyclic)
+    assert {:ok, %JSV.Root{}} = Cache.get({cyclic, true, Schema.default_instance_bytes()})
+
+    nested = Enum.reduce(1..20, %{}, fn _, acc -> %{"next" => acc} end)
+
+    assert {:error, :ref_resolution_limit} =
+             Task.async(fn -> Schema.validate(nested, cyclic) end) |> Task.await(5_000)
   end
 
   test "standalone validation works while the application cache is unavailable" do

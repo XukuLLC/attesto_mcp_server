@@ -1,0 +1,15 @@
+{
+  "absolute_timeout_ms": 86400000,
+  "client_capabilities": {},
+  "created_at_ms": 1700000000000,
+  "format_version": 1,
+  "id": "fixture-stdio_uri_principal",
+  "idle_timeout_ms": 1800000,
+  "initialized": true,
+  "last_seen_ms": 1700000000000,
+  "logging_level": null,
+  "principal": "g3QAAAAJdwpfX3N0cnVjdF9fdwpFbGl4aXIuVVJJdwlhdXRob3JpdHl3A25pbHcIZnJhZ21lbnR3A25pbHcEaG9zdG0AAAALZXhhbXBsZS5jb213BHBhdGhtAAAACi9wcmluY2lwYWx3BHBvcnR3A25pbHcFcXVlcnl3A25pbHcGc2NoZW1lbQAAAAVodHRwc3cIdXNlcmluZm93A25pbA",
+  "protocol_version": "2025-11-25",
+  "resource_subscriptions": {},
+  "tenant": "g3cDbmls"
+}

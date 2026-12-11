@@ -187,17 +187,50 @@ defmodule AttestoMCP.Server.Telemetry do
           |> Map.put(:source, source)
         )
 
-        report_exception(
-          Keyword.get(opts, :exception_reporter),
-          source,
-          kind,
-          reason,
-          stacktrace,
-          metadata
-        )
+        reporter = Keyword.get(opts, :exception_reporter)
+
+        if not is_nil(reporter) and not already_reported_exception?(kind, reason) do
+          report_exception(
+            reporter,
+            source,
+            kind,
+            reason,
+            stacktrace,
+            metadata
+          )
+
+          mark_exception_reported(kind, reason)
+        end
 
         :erlang.raise(kind, reason, stacktrace)
     end
+  end
+
+  @reported_exception_key {__MODULE__, :reported_exception}
+
+  @doc false
+  @spec clear_reported_exception() :: :ok
+  def clear_reported_exception do
+    Process.delete(@reported_exception_key)
+    :ok
+  end
+
+  @doc false
+  @spec consume_exception_reported?(atom(), term()) :: boolean()
+  def consume_exception_reported?(kind, reason) do
+    case Process.delete(@reported_exception_key) do
+      {^kind, ^reason} -> true
+      _ -> false
+    end
+  end
+
+  defp already_reported_exception?(kind, reason) do
+    Process.get(@reported_exception_key) == {kind, reason}
+  end
+
+  defp mark_exception_reported(kind, reason) do
+    Process.put(@reported_exception_key, {kind, reason})
+    :ok
   end
 
   @doc "Invokes an explicitly trusted host exception reporter without changing request behavior."

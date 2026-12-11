@@ -119,9 +119,10 @@ if Code.ensure_loaded?(Ecto.Schema) and Code.ensure_loaded?(Ecto.Query) and
     Repo connections for normal application traffic plus concurrent MCP calls.
     A structurally corrupt row is removed under a row lock during direct load
     or record listing instead of blocking every later call. A row with a future
-    `format_version`, or a valid atom-bearing binding that this node cannot
-    decode without creating an atom, is preserved. Future-version rows are also
-    excluded from expiry maintenance. The adapter emits a bounded
+    `format_version`, or a binding that this node cannot decode (such as an
+    absent atom or a legacy struct-encoded binding), is preserved without
+    deletion or rewrite until it expires on its own TTL. Future-version rows
+    are also excluded from expiry maintenance. The adapter emits a bounded
     `[:attesto_mcp_server, :session_store, :failure]` event with outcome
     `:corrupt_discarded` and no row content or identifier.
 
@@ -503,14 +504,22 @@ if Code.ensure_loaded?(Ecto.Schema) and Code.ensure_loaded?(Ecto.Query) and
                              record,
                              max(now, System.system_time(:millisecond))
                            ) do
-                      # The row lock serializes refreshes across processes/nodes.
-                      # Keep the newest activity timestamp when calls arrive out
-                      # of order; an older waiter must not rewind the session.
-                      updated = Map.put(record, "last_seen_ms", max(record["last_seen_ms"], now))
+                      if AttestoMCP.Server.Session.decodable_bindings?(record) do
+                        # The row lock serializes refreshes across processes/nodes.
+                        # Keep the newest activity timestamp when calls arrive out
+                        # of order; an older waiter must not rewind the session.
+                        updated =
+                          Map.put(record, "last_seen_ms", max(record["last_seen_ms"], now))
 
-                      case update_row(repo, config, row, updated) do
-                        {:ok, _row} -> {:ok, updated}
-                        {:error, reason} -> repo.rollback({:error, reason})
+                        case update_row(repo, config, row, updated) do
+                          {:ok, _row} -> {:ok, updated}
+                          {:error, reason} -> repo.rollback({:error, reason})
+                        end
+                      else
+                        # Preserve records whose bindings this node cannot decode
+                        # without rewriting or deleting them; they expire on their
+                        # own TTL.
+                        {:ok, record}
                       end
                     else
                       true ->

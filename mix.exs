@@ -1,7 +1,7 @@
 defmodule AttestoMCP.Server.MixProject do
   use Mix.Project
 
-  @version "3.15.1"
+  @version "3.16.0"
   @source_url "https://github.com/XukuLLC/attesto_mcp_server"
 
   def project do
@@ -39,7 +39,7 @@ defmodule AttestoMCP.Server.MixProject do
       # every AttestoMCP release it admits verifies tokens through JOSE.
       {:jose, ">= 1.11.13 and < 2.0.0"},
       {:plug, ">= 1.20.4 and < 2.0.0"},
-      {:jason, "~> 1.4"},
+      {:jason, ">= 1.4.1 and < 2.0.0"},
       {:jsv, "~> 0.28.0"},
       # EEF-CVE-2026-117678: require idna's fix for overlong Punycode labels.
       {:idna, "~> 8.0"},
@@ -50,14 +50,19 @@ defmodule AttestoMCP.Server.MixProject do
       # (unbounded query cache growth from interpolated JSON paths and splice
       # lists).
       {:ecto, ">= 3.14.3 and < 4.0.0", optional: true},
+      # Optional floor only: lib/ makes no direct DBConnection calls (it only
+      # matches the exception struct module name in Phoenix helpers); host
+      # applications reach db_connection through Ecto SQL adapters. 2.10.3 is a
+      # hardening release for CVE-2026-133555 per its CHANGELOG.
+      {:db_connection, ">= 2.10.3", optional: true},
       # Test-only SQL backend for the optional Ecto session-store tests. Host
       # applications supply ecto_sql and their own database driver.
       {:ecto_sql, "~> 3.10", only: :test},
       {:postgrex, ">= 0.22.4 and < 1.0.0", only: :test},
       {:igniter, ">= 0.6.0 and < 0.8.1 or >= 0.8.4 and < 1.0.0", optional: true, runtime: false},
       {:mint, ">= 1.10.2 and < 2.0.0", optional: true},
-      {:bandit, "~> 1.14", override: true, only: [:dev, :test], runtime: false},
-      {:phoenix, ">= 1.7.0 and < 2.0.0", only: :test, runtime: false},
+      {:bandit, ">= 1.14.1 and < 2.0.0", override: true, only: [:dev, :test], runtime: false},
+      {:phoenix, "~> 1.7.26 or >= 1.8.18 and < 2.0.0", only: :test, runtime: false},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       {:dialyxir, "~> 1.4", only: :dev, runtime: false}
     ]
@@ -74,7 +79,7 @@ defmodule AttestoMCP.Server.MixProject do
          not release_task?() do
       {:attesto, path: local_path, override: true}
     else
-      {:attesto, ">= 2.37.0 and < 3.0.0"}
+      {:attesto, ">= 2.39.0 and < 3.0.0"}
     end
   end
 
@@ -109,7 +114,7 @@ defmodule AttestoMCP.Server.MixProject do
     end
   end
 
-  defp hex_attesto_mcp_dep, do: {:attesto_mcp, ">= 2.14.0 and < 3.0.0"}
+  defp hex_attesto_mcp_dep, do: {:attesto_mcp, ">= 2.15.0 and < 3.0.0"}
 
   defp source_checkout?(path) when is_binary(path) do
     marker = Path.join(path, ".git")

@@ -66,8 +66,15 @@ defmodule AttestoMCP.Server.Apps do
           [Registry.registration()]
   def registrations!(tool_name, tool_definition, app_definition) do
     case registrations(tool_name, tool_definition, app_definition) do
-      {:ok, registrations} -> registrations
-      {:error, reason} -> raise ArgumentError, "invalid MCP App registration: #{inspect(reason)}"
+      {:ok, registrations} ->
+        registrations
+
+      {:error, {:invalid_app_csp, field}} ->
+        raise ArgumentError,
+              "invalid MCP App CSP entry in #{field}: expected an https or wss origin with optional port and optional leading *. wildcard label"
+
+      {:error, reason} ->
+        raise ArgumentError, "invalid MCP App registration: #{inspect(reason)}"
     end
   end
 
@@ -215,13 +222,13 @@ defmodule AttestoMCP.Server.Apps do
             {:halt, {:error, :invalid_app_csp}}
 
           Map.has_key?(acc, canonical) ->
-            {:halt, {:error, :invalid_app_csp}}
+            {:halt, {:error, {:invalid_app_csp, canonical}}}
 
           valid_domains?(domains) ->
             {:cont, {:ok, Map.put(acc, canonical, domains)}}
 
           true ->
-            {:halt, {:error, :invalid_app_csp}}
+            {:halt, {:error, {:invalid_app_csp, canonical}}}
         end
       end)
     end
@@ -230,14 +237,121 @@ defmodule AttestoMCP.Server.Apps do
   defp normalize_csp(_value), do: {:error, :invalid_app_csp}
 
   defp valid_domains?(domains) when is_list(domains) do
-    Enum.uniq(domains) == domains and
-      Enum.all?(domains, fn domain ->
-        is_binary(domain) and domain != "" and String.valid?(domain) and
-          not String.contains?(domain, ["\u0000", "\r", "\n"])
-      end)
+    Enum.uniq(domains) == domains and Enum.all?(domains, &valid_csp_origin?/1)
   end
 
   defp valid_domains?(_domains), do: false
+
+  defp valid_csp_origin?(domain) when is_binary(domain) and byte_size(domain) > 0 do
+    if String.valid?(domain) do
+      case strip_csp_scheme(domain) do
+        {:ok, authority} when authority != "" -> valid_csp_authority?(authority)
+        _ -> false
+      end
+    else
+      false
+    end
+  end
+
+  defp valid_csp_origin?(_domain), do: false
+
+  defp strip_csp_scheme("https://" <> authority), do: {:ok, authority}
+  defp strip_csp_scheme("wss://" <> authority), do: {:ok, authority}
+  defp strip_csp_scheme(_other), do: :error
+
+  defp valid_csp_authority?("[" <> rest) do
+    case String.split(rest, "]", parts: 2) do
+      [addr, ""] -> valid_ipv6_host?(addr)
+      [addr, ":" <> port] -> valid_ipv6_host?(addr) and valid_csp_port?(port)
+      _ -> false
+    end
+  end
+
+  defp valid_csp_authority?(authority) do
+    case String.split(authority, ":") do
+      [host] -> valid_csp_host?(host)
+      [host, port] -> valid_csp_host?(host) and valid_csp_port?(port)
+      _ -> false
+    end
+  end
+
+  defp valid_ipv6_host?(addr) when is_binary(addr) and byte_size(addr) in 2..45 do
+    not String.contains?(addr, ["%", "*", "\u0000"]) and
+      match?({:ok, _}, :inet.parse_ipv6strict_address(String.to_charlist(addr)))
+  end
+
+  defp valid_ipv6_host?(_addr), do: false
+
+  defp valid_csp_host?("*." <> base) do
+    valid_dns_hostname?(base, 2) and not all_digits_tld?(base)
+  end
+
+  defp valid_csp_host?(host) when is_binary(host) and byte_size(host) in 1..253 do
+    if all_digits_or_dots?(host) do
+      match?({:ok, _}, :inet.parse_ipv4strict_address(String.to_charlist(host)))
+    else
+      valid_dns_hostname?(host, 1)
+    end
+  end
+
+  defp valid_csp_host?(_host), do: false
+
+  defp valid_dns_hostname?(host, min_labels)
+       when is_binary(host) and byte_size(host) in 1..253 do
+    labels = String.split(host, ".", trim: false)
+    length(labels) >= min_labels and Enum.all?(labels, &valid_dns_label?/1)
+  end
+
+  defp valid_dns_hostname?(_host, _min_labels), do: false
+
+  defp valid_dns_label?(label) when is_binary(label) and byte_size(label) in 1..63 do
+    first = :binary.first(label)
+    last = :binary.last(label)
+
+    ascii_alnum?(first) and ascii_alnum?(last) and dns_label_bytes?(label)
+  end
+
+  defp valid_dns_label?(_label), do: false
+
+  defp dns_label_bytes?(<<>>), do: true
+
+  defp dns_label_bytes?(<<byte, rest::binary>>)
+       when byte in ?A..?Z or byte in ?a..?z or byte in ?0..?9 or byte == ?-,
+       do: dns_label_bytes?(rest)
+
+  defp dns_label_bytes?(_rest), do: false
+
+  defp ascii_alnum?(byte)
+       when byte in ?A..?Z or byte in ?a..?z or byte in ?0..?9,
+       do: true
+
+  defp ascii_alnum?(_byte), do: false
+
+  defp all_digits_or_dots?(<<>>), do: true
+
+  defp all_digits_or_dots?(<<byte, rest::binary>>)
+       when byte in ?0..?9 or byte == ?.,
+       do: all_digits_or_dots?(rest)
+
+  defp all_digits_or_dots?(_rest), do: false
+
+  defp all_digits_tld?(host) do
+    host
+    |> String.split(".", trim: false)
+    |> List.last()
+    |> all_digits?()
+  end
+
+  defp all_digits?(<<>>), do: true
+  defp all_digits?(<<byte, rest::binary>>) when byte in ?0..?9, do: all_digits?(rest)
+  defp all_digits?(_rest), do: false
+
+  defp valid_csp_port?(<<first, _::binary>> = port)
+       when first in ?1..?9 and byte_size(port) in 1..5 do
+    all_digits?(port) and String.to_integer(port) in 1..65_535
+  end
+
+  defp valid_csp_port?(_port), do: false
 
   defp normalize_permissions(nil), do: {:ok, nil}
 

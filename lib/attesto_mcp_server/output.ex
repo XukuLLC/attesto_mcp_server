@@ -167,6 +167,93 @@ defmodule AttestoMCP.Server.Output do
   def safe_uri?(_uri), do: false
 
   @doc false
+  @spec normalize_uri(term()) :: {:ok, String.t()} | :error
+  def normalize_uri(uri) when is_binary(uri) do
+    if String.valid?(uri) do
+      case normalize_percent_encoding(uri) do
+        {:ok, normalized} -> {:ok, lowercase_scheme(normalized)}
+        :error -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  def normalize_uri(_uri), do: :error
+
+  defp normalize_percent_encoding(uri) do
+    if String.contains?(uri, "%") do
+      scan_percent_encoding(uri, [])
+    else
+      {:ok, uri}
+    end
+  end
+
+  defp scan_percent_encoding(<<>>, acc),
+    do: {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary()}
+
+  defp scan_percent_encoding(<<?%, h1, h2, rest::binary>>, acc) do
+    case {hex_nibble(h1), hex_nibble(h2)} do
+      {v1, v2} when is_integer(v1) and is_integer(v2) ->
+        byte = v1 * 16 + v2
+
+        if unreserved_uri_byte?(byte) do
+          scan_percent_encoding(rest, [byte | acc])
+        else
+          scan_percent_encoding(rest, [<<?%, upper_hex(v1), upper_hex(v2)>> | acc])
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp scan_percent_encoding(<<?%, _rest::binary>>, _acc), do: :error
+
+  defp scan_percent_encoding(<<byte, rest::binary>>, acc),
+    do: scan_percent_encoding(rest, [byte | acc])
+
+  defp hex_nibble(c) when c in ?0..?9, do: c - ?0
+  defp hex_nibble(c) when c in ?A..?F, do: c - ?A + 10
+  defp hex_nibble(c) when c in ?a..?f, do: c - ?a + 10
+  defp hex_nibble(_c), do: :error
+
+  defp upper_hex(v) when v in 0..9, do: ?0 + v
+  defp upper_hex(v) when v in 10..15, do: ?A + v - 10
+
+  # RFC 3986 §2.3 unreserved = ALPHA / DIGIT / "-" / "." / "_" / "~"
+  defp unreserved_uri_byte?(byte)
+       when byte in ?A..?Z or byte in ?a..?z or byte in ?0..?9 or
+              byte in [?-, ?., ?_, ?~],
+       do: true
+
+  defp unreserved_uri_byte?(_byte), do: false
+
+  # RFC 3986 §3.1 scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+  defp lowercase_scheme(<<c, _::binary>> = uri) when c in ?A..?Z or c in ?a..?z do
+    case split_scheme(uri, []) do
+      {:ok, scheme_chars, rest} ->
+        IO.iodata_to_binary([Enum.reverse(scheme_chars), ?:, rest])
+
+      :none ->
+        uri
+    end
+  end
+
+  defp lowercase_scheme(uri), do: uri
+
+  defp split_scheme(<<?:, rest::binary>>, acc), do: {:ok, acc, rest}
+
+  defp split_scheme(<<c, rest::binary>>, acc) when c in ?A..?Z,
+    do: split_scheme(rest, [c + 32 | acc])
+
+  defp split_scheme(<<c, rest::binary>>, acc)
+       when c in ?a..?z or c in ?0..?9 or c in [?+, ?-, ?.],
+       do: split_scheme(rest, [c | acc])
+
+  defp split_scheme(_other, _acc), do: :none
+
+  @doc false
   @spec canonical_base64?(term()) :: boolean()
   def canonical_base64?(value) when is_binary(value) do
     case Base.decode64(value) do

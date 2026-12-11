@@ -7,6 +7,7 @@ defmodule AttestoMCP.Server.P3AuthAcceptanceTest do
   alias AttestoMCP.Server
 
   @resource "https://mcp.example.com/mcp"
+  @metadata_url "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
   @version "2026-07-28"
 
   setup do
@@ -311,6 +312,8 @@ defmodule AttestoMCP.Server.P3AuthAcceptanceTest do
         scopes: [AttestoMCP.Scopes.tools_call()]
       )
 
+    expected_algs = expected_dpop_algs()
+
     requests = [
       {nil, "authentication_required"},
       {"not-a-token", "dpop_proof_required"},
@@ -328,13 +331,77 @@ defmodule AttestoMCP.Server.P3AuthAcceptanceTest do
 
       if expected_description == "authentication_required" do
         assert Jason.decode!(response.resp_body)["error"] == "invalid_token"
+
+        assert get_resp_header(response, "www-authenticate") == [
+                 ~s(DPoP resource_metadata="#{@metadata_url}", algs="#{expected_algs}")
+               ]
       else
         assert Jason.decode!(response.resp_body)["error_description"] == expected_description
+        assert ["DPoP " <> challenge] = get_resp_header(response, "www-authenticate")
+        assert challenge =~ ~s(algs="#{expected_algs}")
       end
+    end
+  end
 
-      assert ["DPoP " <> challenge] = get_resp_header(response, "www-authenticate")
-      assert challenge =~ ~s(algs=")
-      assert challenge =~ "ES256"
+  test "a DPoP-only anonymous 401 preserves static and per-method challenge scopes", %{
+    server: server,
+    config: config
+  } do
+    assert :ok = Server.register_tool(server, "dpop_only", %{handler: fn _, _ -> {:ok, "ok"} end})
+    expected_algs = expected_dpop_algs()
+
+    per_method_callback = fn conn ->
+      case get_req_header(conn, "mcp-method") do
+        ["tools/call"] -> ["custom:tools:call"]
+        _ -> ["custom:default"]
+      end
+    end
+
+    dpop_cases = [
+      {["reports:read", "billing:read"], "reports:read billing:read"},
+      {&Server.Plug.method_challenge_scopes/1, "mcp:tools:call"},
+      {per_method_callback, "custom:tools:call"}
+    ]
+
+    for {challenge_scopes, expected_scope} <- dpop_cases do
+      dpop_plug =
+        plug(server, config,
+          replay_check: AttestoMCP.Test.DPoPReplay.callback(),
+          htu: fn _conn -> @resource end,
+          dpop_bound_access_tokens_required: true,
+          challenge_scopes: challenge_scopes
+        )
+
+      response =
+        http_call(dpop_plug, nil, "tools/call", %{
+          "name" => "dpop_only",
+          "arguments" => %{}
+        })
+
+      assert response.status == 401
+
+      assert get_resp_header(response, "www-authenticate") == [
+               ~s(DPoP resource_metadata="#{@metadata_url}", scope="#{expected_scope}", algs="#{expected_algs}")
+             ]
+    end
+
+    for {challenge_scopes, expected_scope} <- [
+          {["reports:read", "billing:read"], "reports:read billing:read"},
+          {&Server.Plug.method_challenge_scopes/1, "mcp:tools:call"}
+        ] do
+      bearer_plug = plug(server, config, challenge_scopes: challenge_scopes)
+
+      response =
+        http_call(bearer_plug, nil, "tools/call", %{
+          "name" => "dpop_only",
+          "arguments" => %{}
+        })
+
+      assert response.status == 401
+
+      assert get_resp_header(response, "www-authenticate") == [
+               ~s(Bearer resource_metadata="#{@metadata_url}", scope="#{expected_scope}")
+             ]
     end
   end
 
@@ -460,6 +527,12 @@ defmodule AttestoMCP.Server.P3AuthAcceptanceTest do
              "name" => "bound",
              "arguments" => %{}
            }).status == 401
+  end
+
+  defp expected_dpop_algs do
+    algs = Attesto.DPoP.allowed_algs(post_quantum: false)
+    assert "ES256" in algs
+    Enum.join(algs, " ")
   end
 
   # The approved Attesto test factory delegates key generation to an optional

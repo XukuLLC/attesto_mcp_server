@@ -129,7 +129,8 @@ defmodule AttestoMCP.Server.PrincipalBindingMountAuthorizationTest do
       })
 
     assert {:ok, session} = Server.get_session(server, session_id, owner)
-    assert session.principal == owner
+    refute is_struct(session.principal)
+    assert Session.same_principal?(session, owner)
     assert :ok = Server.mark_initialized(server, session_id)
 
     called = legacy_tool_call(plug, token, session_id, "identity")
@@ -425,6 +426,177 @@ defmodule AttestoMCP.Server.PrincipalBindingMountAuthorizationTest do
     assert rewritten["format_version"] == 1
     assert rewritten["principal"] == encoded_principal
     refute Map.has_key?(rewritten, "principal_binding")
+  end
+
+  test "struct principals without principal_binding work across HTTP initialize, resume, subscriptions, and DELETE",
+       %{config: config} do
+    parent = self()
+    {:ok, store} = start_supervised(AttestoMCP.Server.SessionStore.ETS)
+    namespace = "struct-principal-http-#{System.unique_integer([:positive])}"
+
+    {:ok, server} =
+      start_supervised(
+        {Server,
+         session_store: {AttestoMCP.Server.SessionStore.ETS, store}, session_namespace: namespace}
+      )
+
+    principal_loader = fn claims, _sender ->
+      {:ok, %URI{scheme: "https", host: "users.example.com", path: "/#{claims["sub"]}"}}
+    end
+
+    assert :ok =
+             Server.register_tool(server, "who", %{
+               handler: fn _, context ->
+                 send(parent, {:struct_http_context, context})
+                 {:ok, "ok"}
+               end
+             })
+
+    assert :ok =
+             Server.register_resource(server, "urn:struct:doc", %{
+               name: "doc",
+               handler: fn _, _ -> {:ok, "body"} end
+             })
+
+    plug = build_plug(server, config, auth_principal: principal_loader)
+    token = AttestoMCP.Test.Factory.access_token(config, scopes: AttestoMCP.Scopes.all())
+
+    initialized = legacy_initialize(plug, token)
+    assert initialized.status == 200
+    [session_id] = get_resp_header(initialized, "mcp-session-id")
+    assert :ok = Server.mark_initialized(server, session_id)
+
+    # Stored record has no structs in its wire ETF.
+    assert {:ok, stored_record} =
+             AttestoMCP.Server.SessionStore.ETS.load(store, {namespace, session_id})
+
+    decoded_wire =
+      stored_record["principal"]
+      |> Base.url_decode64!(padding: false)
+      |> :erlang.binary_to_term([:safe])
+
+    refute is_struct(decoded_wire)
+    assert Map.has_key?(decoded_wire, "$attesto_binding_v1")
+
+    # Resume legacy session with tools/call.
+    called = legacy_tool_call(plug, token, session_id, "who")
+    assert called.status == 200
+    expected_uri = %URI{scheme: "https", host: "users.example.com", path: "/usr_123"}
+    assert_receive {:struct_http_context, context}
+    assert context.principal == expected_uri
+    assert context.principal_binding == expected_uri
+
+    # Legacy resource subscription + SSE delivery works with the struct principal.
+    subscribed =
+      conn(
+        :post,
+        "/mcp",
+        Jason.encode!(%{
+          "jsonrpc" => "2.0",
+          "id" => 10,
+          "method" => "resources/subscribe",
+          "params" => %{"uri" => "urn:struct:doc"}
+        })
+      )
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("accept", "application/json, text/event-stream")
+      |> put_req_header("mcp-session-id", session_id)
+      |> put_req_header("mcp-protocol-version", @legacy)
+      |> Server.Plug.call(plug)
+
+    assert subscribed.status == 200
+
+    stream = Task.async(fn -> legacy_get(plug, token, session_id) end)
+    assert eventually(fn -> Server.stats(server).legacy_streams == 1 end)
+
+    assert :ok =
+             Server.publish(server, %{"type" => "resourceUpdated", "uri" => "urn:struct:doc"})
+
+    # HTTP DELETE deletes the session and closes the stream.
+    deleted =
+      conn(:delete, "/mcp")
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> put_req_header("mcp-session-id", session_id)
+      |> put_req_header("mcp-protocol-version", @legacy)
+      |> Server.Plug.call(plug)
+
+    assert deleted.status in [200, 204]
+    streamed = Task.await(stream, 2_000)
+    assert streamed.status == 200
+    assert streamed.resp_body =~ "notifications/resources/updated"
+
+    # After DELETE, resume returns 404.
+    after_delete = legacy_tool_call(plug, token, session_id, "who")
+    assert after_delete.status == 404
+
+    # Modern HTTP subscription with a struct principal and no principal_binding callback.
+    sub_plug =
+      Server.Plug.init(
+        server: server,
+        path: "/mcp",
+        auth: [config: config, resource: @resource, principal: principal_loader],
+        subscription_timeout: 500
+      )
+
+    listen_body =
+      Jason.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => 20,
+        "method" => "subscriptions/listen",
+        "params" => %{
+          "notifications" => %{"toolsListChanged" => true},
+          "_meta" => %{
+            "io.modelcontextprotocol/protocolVersion" => @modern,
+            "io.modelcontextprotocol/clientCapabilities" => %{}
+          }
+        }
+      })
+
+    listen_task =
+      Task.async(fn ->
+        conn(:post, "/mcp", listen_body)
+        |> put_req_header("authorization", "Bearer " <> token)
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("accept", "application/json, text/event-stream")
+        |> put_req_header("mcp-protocol-version", @modern)
+        |> put_req_header("mcp-method", "subscriptions/listen")
+        |> Server.Plug.call(sub_plug)
+      end)
+
+    assert eventually(fn -> Server.stats(server).subscriptions == 1 end)
+    assert :ok = Server.publish(server, %{"type" => "toolsListChanged"})
+    listened = Task.await(listen_task, 2_000)
+    assert listened.status == 200
+    assert listened.resp_body =~ "notifications/tools/list_changed"
+
+    # A 3.15.1 struct-bearing record returns 404 on HTTP resume and DELETE without deleting the row.
+    fixture_record =
+      Path.expand("fixtures/session_records_3_15_1/http_struct_principal.json", __DIR__)
+      |> File.read!()
+      |> Jason.decode!()
+      |> Map.merge(%{
+        "id" => Session.new("legacy-id", nil).id,
+        "created_at_ms" => System.system_time(:millisecond),
+        "last_seen_ms" => System.system_time(:millisecond)
+      })
+
+    legacy_key = {namespace, fixture_record["id"]}
+    assert :ok = AttestoMCP.Server.SessionStore.ETS.save(store, legacy_key, fixture_record)
+
+    resumed_legacy = legacy_tool_call(plug, token, fixture_record["id"], "who")
+    assert resumed_legacy.status == 404
+    assert {:ok, ^fixture_record} = AttestoMCP.Server.SessionStore.ETS.load(store, legacy_key)
+
+    deleted_legacy =
+      conn(:delete, "/mcp")
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> put_req_header("mcp-session-id", fixture_record["id"])
+      |> put_req_header("mcp-protocol-version", @legacy)
+      |> Server.Plug.call(plug)
+
+    assert deleted_legacy.status == 404
+    assert {:ok, ^fixture_record} = AttestoMCP.Server.SessionStore.ETS.load(store, legacy_key)
   end
 
   defp build_plug(server, config, opts) do

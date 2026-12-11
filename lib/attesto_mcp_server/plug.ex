@@ -16,7 +16,14 @@ defmodule AttestoMCP.Server.Plug do
   the stream ends with the listen request's final response. The deadline is
   enforced once dispatch returns, so a dispatch that itself runs longer
   (bounded by `request_timeout`) delays the end by that much. When a proxy or
-  hosting platform caps request duration, set it below that cap.
+  hosting platform caps request duration, set it below that cap. Open
+  `subscriptions/listen` streams are not counted against request concurrency
+  limits once dispatch returns and have no separate open-stream cap; the
+  effective bound is `rate_limits.subscriptions` multiplied by
+  `subscription_timeout` (up to about 500 concurrent streams per principal and
+  address with defaults), costing roughly 83 KiB per stream with a small filter
+  and up to roughly 1.1 MiB with 128 maximum-length URIs (up to roughly 550 MiB
+  per principal and address at the default bound).
 
   `:auth` accepts either a keyword list or a zero-arity remote callback/MFA
   returning one. Resolver-backed authentication is evaluated for every
@@ -57,7 +64,11 @@ defmodule AttestoMCP.Server.Plug do
   accepting tokens for an explicit set of alternate gateway identifiers by
   supplying Attesto core's `:trusted_audiences` inside `:auth`. The list
   replaces the single-resource audience policy, so it must include the
-  canonical resource when direct clients should remain accepted.
+  canonical resource when direct clients should remain accepted. When `:auth`
+  supplies a custom `:verify` callback, returned claims are checked for sender
+  confirmation only and `aud` is not re-checked after the callback returns;
+  the callback is handed `:trusted_audiences` in its options and must verify
+  the token's audience against it.
 
   `:principal_binding` may derive a bounded stable identity from the complete
   authenticated principal without replacing the value handlers receive.
@@ -94,7 +105,8 @@ defmodule AttestoMCP.Server.Plug do
     ScopeMap,
     ScopePolicy,
     Session,
-    Telemetry
+    Telemetry,
+    WWWAuthenticate
   }
 
   @behaviour Plug
@@ -906,11 +918,11 @@ defmodule AttestoMCP.Server.Plug do
   end
 
   # The authentication boundary has already resolved and validated the scope.
-  # Preserve its final auth-param while replacing the anonymous challenge.
+  # Preserve its scope auth-param while replacing the anonymous challenge.
   defp anonymous_challenge_scope([challenge]) do
-    case Regex.run(~r/, scope="([^"]+)"\z/, challenge, capture: :all_but_first) do
-      [scopes] -> [{"scope", scopes}]
-      nil -> []
+    case WWWAuthenticate.param(challenge, "scope") do
+      {:ok, scopes} when scopes != "" -> [{"scope", scopes}]
+      _other -> []
     end
   end
 
@@ -1064,6 +1076,9 @@ defmodule AttestoMCP.Server.Plug do
                 {:auth_halt, auth_conn} ->
                   auth_failure_response(conn, auth_conn, state)
 
+                :forbidden ->
+                  mount_forbidden(conn)
+
                 result ->
                   result
               end
@@ -1170,6 +1185,10 @@ defmodule AttestoMCP.Server.Plug do
 
       {:halt, auth_conn} ->
         {:auth_halt, auth_conn}
+
+      :forbidden ->
+        auth_refusal(state, :mount_policy)
+        :forbidden
 
       {:error, %Error{} = error} ->
         {:error, error}
@@ -2454,27 +2473,33 @@ defmodule AttestoMCP.Server.Plug do
   end
 
   defp legacy_get(conn, state) do
-    with {:ok, session_id} <- header_session(conn),
-         {:ok, session} <-
-           AttestoMCP.Server.get_session(
-             state.server,
-             session_id,
-             session_binding(conn),
-             tenant(conn)
-           ) do
-      cond do
-        not session.initialized ->
-          send_resp(conn, 404, "session not found")
-
-        true ->
-          case validate_legacy_version(conn, session) do
-            :ok -> open_legacy_get_stream(conn, state, session_id)
-            {:error, %Error{} = error} -> error_response(conn, nil, error, state.auth_opts)
-          end
-      end
+    if Session.nil_principal?(session_binding(conn)) do
+      auth_refusal(state, :mount_policy)
+      mount_forbidden(conn)
     else
-      {:error, :session_store_unavailable} -> send_resp(conn, 503, "service unavailable")
-      _ -> send_resp(conn, 404, "session not found")
+      with {:ok, session_id} <- header_session(conn),
+           true <- Session.valid_id?(session_id),
+           {:ok, session} <-
+             AttestoMCP.Server.get_session(
+               state.server,
+               session_id,
+               session_binding(conn),
+               tenant(conn)
+             ) do
+        cond do
+          not session.initialized ->
+            send_resp(conn, 404, "session not found")
+
+          true ->
+            case validate_legacy_version(conn, session) do
+              :ok -> open_legacy_get_stream(conn, state, session_id)
+              {:error, %Error{} = error} -> error_response(conn, nil, error, state.auth_opts)
+            end
+        end
+      else
+        {:error, :session_store_unavailable} -> send_resp(conn, 503, "service unavailable")
+        _ -> send_resp(conn, 404, "session not found")
+      end
     end
   end
 
@@ -2502,7 +2527,7 @@ defmodule AttestoMCP.Server.Plug do
 
         case chunk(conn, ": keepalive\n\n") do
           {:ok, conn} ->
-            legacy_stream_loop(conn, state, stream_ref)
+            legacy_stream_loop(conn, state, stream_ref, legacy_stream_deadline(conn))
 
           {:error, _reason} ->
             Telemetry.execute([:stream, :close], %{count: 1}, %{
@@ -2569,13 +2594,114 @@ defmodule AttestoMCP.Server.Plug do
 
   defp legacy_event_scopes(_, _opts), do: []
 
-  defp legacy_stream_loop(conn, state, stream_ref) do
+  defp legacy_stream_deadline(conn) do
+    case claim_value(conn, "exp") || claim_value(conn, :exp) do
+      exp when is_integer(exp) or is_float(exp) ->
+        remaining_ms = max(trunc(exp * 1_000) - System.os_time(:millisecond), 0)
+        System.monotonic_time(:millisecond) + remaining_ms
+
+      _ ->
+        nil
+    end
+  end
+
+  defp legacy_stream_loop(conn, state, stream_ref, deadline) when is_integer(deadline) do
+    AttestoMCP.Server.DeadlineLoop.run(
+      deadline,
+      conn,
+      fn current_conn, remaining ->
+        await_legacy_stream_message(current_conn, state, stream_ref, deadline, remaining)
+      end,
+      fn current_conn ->
+        close_legacy_stream_at_deadline(current_conn, state, stream_ref)
+      end
+    )
+  end
+
+  defp legacy_stream_loop(conn, state, stream_ref, nil) do
+    legacy_stream_loop_unbounded(conn, state, stream_ref)
+  end
+
+  defp await_legacy_stream_message(conn, state, stream_ref, deadline, remaining) do
+    keepalive_ms = state.opts[:stream_keepalive_ms] || state.opts[:legacy_keepalive_ms] || 15_000
+    wait_ms = min(keepalive_ms, remaining)
+
+    receive do
+      {:mcp_legacy_event, ^stream_ref, event_id, event} ->
+        if AttestoMCP.Server.DeadlineLoop.past?(deadline) do
+          {:done, close_legacy_stream_at_deadline(conn, state, stream_ref)}
+        else
+          case chunk(conn, legacy_sse_event(event_id, event)) do
+            {:ok, conn} ->
+              AttestoMCP.Server.ack_legacy_stream(state.server, stream_ref)
+              {:cont, conn}
+
+            {:error, _reason} ->
+              Telemetry.execute([:stream, :exception], %{count: 1}, %{
+                transport: :http,
+                outcome: :closed
+              })
+
+              AttestoMCP.Server.close_legacy_stream(state.server, stream_ref)
+              drain_legacy_stream_messages(stream_ref)
+              {:done, conn}
+          end
+        end
+
+      {:mcp_legacy_close, ^stream_ref, _reason} ->
+        Telemetry.execute([:stream, :close], %{count: 1}, %{transport: :http, outcome: :closed})
+        AttestoMCP.Server.close_legacy_stream(state.server, stream_ref)
+        drain_legacy_stream_messages(stream_ref)
+        {:done, conn}
+    after
+      wait_ms ->
+        if AttestoMCP.Server.DeadlineLoop.past?(deadline) do
+          {:done, close_legacy_stream_at_deadline(conn, state, stream_ref)}
+        else
+          case chunk(conn, ": keepalive\n\n") do
+            {:ok, conn} ->
+              {:cont, conn}
+
+            {:error, _reason} ->
+              Telemetry.execute([:stream, :exception], %{count: 1}, %{
+                transport: :http,
+                outcome: :closed
+              })
+
+              AttestoMCP.Server.close_legacy_stream(state.server, stream_ref)
+              drain_legacy_stream_messages(stream_ref)
+              {:done, conn}
+          end
+        end
+    end
+  end
+
+  defp close_legacy_stream_at_deadline(conn, state, stream_ref) do
+    Telemetry.execute([:stream, :close], %{count: 1}, %{transport: :http, outcome: :expired})
+    AttestoMCP.Server.close_legacy_stream(state.server, stream_ref)
+    drain_legacy_stream_messages(stream_ref)
+    conn
+  end
+
+  defp drain_legacy_stream_messages(stream_ref) do
+    receive do
+      {:mcp_legacy_event, ^stream_ref, _event_id, _event} ->
+        drain_legacy_stream_messages(stream_ref)
+
+      {:mcp_legacy_close, ^stream_ref, _reason} ->
+        drain_legacy_stream_messages(stream_ref)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp legacy_stream_loop_unbounded(conn, state, stream_ref) do
     receive do
       {:mcp_legacy_event, ^stream_ref, event_id, event} ->
         case chunk(conn, legacy_sse_event(event_id, event)) do
           {:ok, conn} ->
             AttestoMCP.Server.ack_legacy_stream(state.server, stream_ref)
-            legacy_stream_loop(conn, state, stream_ref)
+            legacy_stream_loop_unbounded(conn, state, stream_ref)
 
           {:error, _reason} ->
             Telemetry.execute([:stream, :exception], %{count: 1}, %{
@@ -2595,7 +2721,7 @@ defmodule AttestoMCP.Server.Plug do
       state.opts[:stream_keepalive_ms] || state.opts[:legacy_keepalive_ms] || 15_000 ->
         case chunk(conn, ": keepalive\n\n") do
           {:ok, conn} ->
-            legacy_stream_loop(conn, state, stream_ref)
+            legacy_stream_loop_unbounded(conn, state, stream_ref)
 
           {:error, _reason} ->
             Telemetry.execute([:stream, :exception], %{count: 1}, %{
@@ -2610,27 +2736,33 @@ defmodule AttestoMCP.Server.Plug do
   end
 
   defp legacy_delete(conn, state) do
-    with {:ok, session_id} <- header_session(conn),
-         {:ok, session} <-
-           AttestoMCP.Server.get_session(
-             state.server,
-             session_id,
-             session_binding(conn),
-             tenant(conn)
-           ) do
-      case validate_legacy_version(conn, session) do
-        :ok ->
-          case AttestoMCP.Server.delete_session(state.server, session_id) do
-            :ok -> send_resp(conn, 200, "")
-            {:error, _reason} -> send_resp(conn, 503, "service unavailable")
-          end
-
-        {:error, %Error{} = error} ->
-          error_response(conn, nil, error, state.auth_opts)
-      end
+    if Session.nil_principal?(session_binding(conn)) do
+      auth_refusal(state, :mount_policy)
+      mount_forbidden(conn)
     else
-      {:error, :session_store_unavailable} -> send_resp(conn, 503, "service unavailable")
-      _ -> send_resp(conn, 404, "session not found")
+      with {:ok, session_id} <- header_session(conn),
+           true <- Session.valid_id?(session_id),
+           {:ok, session} <-
+             AttestoMCP.Server.get_session(
+               state.server,
+               session_id,
+               session_binding(conn),
+               tenant(conn)
+             ) do
+        case validate_legacy_version(conn, session) do
+          :ok ->
+            case AttestoMCP.Server.delete_session(state.server, session_id) do
+              :ok -> send_resp(conn, 200, "")
+              {:error, _reason} -> send_resp(conn, 503, "service unavailable")
+            end
+
+          {:error, %Error{} = error} ->
+            error_response(conn, nil, error, state.auth_opts)
+        end
+      else
+        {:error, :session_store_unavailable} -> send_resp(conn, 503, "service unavailable")
+        _ -> send_resp(conn, 404, "session not found")
+      end
     end
   end
 
@@ -2639,6 +2771,9 @@ defmodule AttestoMCP.Server.Plug do
     case AttestoMCP.Server.new_session(state.server, session_binding(conn), tenant(conn)) do
       {:ok, session} ->
         {:ok, put_private(conn, @legacy_session_private, session), session.id}
+
+      {:error, :nil_principal} ->
+        :forbidden
 
       {:error, reason}
       when reason in [:nonportable_binding, :binding_too_large, :record_too_large] ->
@@ -2670,7 +2805,9 @@ defmodule AttestoMCP.Server.Plug do
     if request.kind == :request and request.method == "initialize" do
       with :ok <- validate_legacy_initialize_header(conn, state),
            {:error, :missing_session} <- header_session(conn) do
-        {:ok, conn}
+        if Session.nil_principal?(session_binding(conn)),
+          do: :forbidden,
+          else: {:ok, conn}
       else
         {:ok, _id} ->
           {:error, Error.invalid_request(%{"reason" => "initialize_session_forbidden"})}
@@ -2705,37 +2842,43 @@ defmodule AttestoMCP.Server.Plug do
   end
 
   defp validate_legacy_session_bound(request, conn, state) do
-    with {:ok, id} <- header_session(conn) do
-      case LegacySession.lookup(
-             state.server,
-             id,
-             session_binding(conn),
-             tenant(conn),
-             request,
-             touch: not streaming_request?(request, state)
-           ) do
-        {:ok, session} ->
-          with :ok <- validate_legacy_version(conn, session),
-               :ok <-
-                 validate_legacy_initialized(
-                   request,
-                   session,
-                   state,
-                   id,
-                   session_binding(conn),
-                   tenant(conn)
-                 ) do
-            {:ok, put_private(conn, @legacy_session_private, session)}
-          end
-
-        {:error, :not_found} ->
-          {:error, Error.session_not_found()}
-
-        {:error, :session_store_unavailable} ->
-          {:error, Error.session_store_unavailable()}
-      end
+    if Session.nil_principal?(session_binding(conn)) do
+      :forbidden
     else
-      _ -> {:error, Error.invalid_request(%{"reason" => "legacy_session_required"})}
+      with {:ok, id} <- header_session(conn),
+           true <- Session.valid_id?(id) do
+        case LegacySession.lookup(
+               state.server,
+               id,
+               session_binding(conn),
+               tenant(conn),
+               request,
+               touch: not streaming_request?(request, state)
+             ) do
+          {:ok, session} ->
+            with :ok <- validate_legacy_version(conn, session),
+                 :ok <-
+                   validate_legacy_initialized(
+                     request,
+                     session,
+                     state,
+                     id,
+                     session_binding(conn),
+                     tenant(conn)
+                   ) do
+              {:ok, put_private(conn, @legacy_session_private, session)}
+            end
+
+          {:error, :not_found} ->
+            {:error, Error.session_not_found()}
+
+          {:error, :session_store_unavailable} ->
+            {:error, Error.session_store_unavailable()}
+        end
+      else
+        false -> {:error, Error.session_not_found()}
+        _ -> {:error, Error.invalid_request(%{"reason" => "legacy_session_required"})}
+      end
     end
   end
 

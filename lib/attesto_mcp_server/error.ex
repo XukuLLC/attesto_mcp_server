@@ -45,7 +45,7 @@ defmodule AttestoMCP.Server.Error do
         400
       )
 
-  def legacy_resource_not_found(uri), do: new(-32002, "Resource not found", %{uri: uri}, 404)
+  def legacy_resource_not_found(uri), do: new(-32002, "Resource not found", %{"uri" => uri}, 404)
 
   def insufficient_scope(scopes),
     do: new(-32003, "insufficient_scope", %{"required_scopes" => scopes}, 403)

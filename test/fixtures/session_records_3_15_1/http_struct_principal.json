@@ -1,0 +1,15 @@
+{
+  "absolute_timeout_ms": 86400000,
+  "client_capabilities": {},
+  "created_at_ms": 1700000000000,
+  "format_version": 1,
+  "id": "fixture-http_struct_principal",
+  "idle_timeout_ms": 1800000,
+  "initialized": true,
+  "last_seen_ms": 1700000000000,
+  "logging_level": null,
+  "principal": "g3QAAAAGdwpfX3N0cnVjdF9fdylFbGl4aXIuQXR0ZXN0b01DUC5TZXJ2ZXIuSW50ZXJhY3Rpb25Pd25lcncJY2xpZW50X2lkbQAAAAhjbGllbnQtMXcGaXNzdWVybQAAABhodHRwczovL2F1dGguZXhhbXBsZS5jb213EXByaW5jaXBhbF9iaW5kaW5ndAAAAAl3Cl9fc3RydWN0X193CkVsaXhpci5VUkl3CWF1dGhvcml0eXcDbmlsdwhmcmFnbWVudHcDbmlsdwRob3N0bQAAAAtleGFtcGxlLmNvbXcEcGF0aG0AAAAGL2FsaWNldwRwb3J0dwNuaWx3BXF1ZXJ5dwNuaWx3BnNjaGVtZW0AAAAFaHR0cHN3CHVzZXJpbmZvdwNuaWx3B3N1YmplY3RtAAAAB3Vzcl8xMjN3BnRlbmFudG0AAAAIdGVuYW50LWE",
+  "protocol_version": "2025-11-25",
+  "resource_subscriptions": {},
+  "tenant": "g20AAAAIdGVuYW50LWE"
+}

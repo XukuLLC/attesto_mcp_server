@@ -245,4 +245,52 @@ defmodule AttestoMCP.Server.UrlElicitationTest do
     assert {:error, :store_unavailable} =
              API.consume_url_elicitation(server, valid_id, "binding")
   end
+
+  test "struct principal bindings work for URL elicitation owners while nonportable values fail",
+       %{server: server} do
+    uri_principal = %URI{scheme: "https", host: "users.example.com", path: "/alice"}
+    other_uri = %URI{scheme: "https", host: "users.example.com", path: "/bob"}
+
+    context = %{
+      principal_binding: uri_principal,
+      issuer: "https://auth.example.com",
+      subject: "usr_123",
+      client_id: "client-1",
+      tenant: "tenant-a"
+    }
+
+    assert {:ok, %{id: id}} =
+             API.stage_url_elicitation(server, context, "approve_transfer", %{"amount" => 50})
+
+    matching_owner = AttestoMCP.Server.InteractionOwner.from_context(context)
+
+    foreign_owner =
+      AttestoMCP.Server.InteractionOwner.from_context(%{context | principal_binding: other_uri})
+
+    assert {:error, :foreign} = API.resolve_url_elicitation(server, id, foreign_owner)
+
+    assert {:ok, %{action: "approve_transfer", fields: %{"amount" => 50}}} =
+             API.resolve_url_elicitation(server, id, matching_owner)
+
+    assert {:ok, %{action: "approve_transfer", fields: %{"amount" => 50}}} =
+             API.consume_url_elicitation(server, id, matching_owner)
+
+    assert {:error, :consumed} = API.consume_url_elicitation(server, id, matching_owner)
+
+    assert {:error, :invalid_owner} =
+             API.stage_url_elicitation(
+               server,
+               %{principal_binding: %URI{scheme: "https", host: self()}},
+               "approve_transfer",
+               %{"amount" => 50}
+             )
+
+    assert {:error, :invalid_owner} =
+             API.stage_url_elicitation(
+               server,
+               %{principal_binding: &System.cmd/2},
+               "approve_transfer",
+               %{"amount" => 50}
+             )
+  end
 end
