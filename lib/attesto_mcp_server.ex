@@ -295,6 +295,18 @@ defmodule AttestoMCP.Server.API do
   defdelegate app_only!(registration), to: AttestoMCP.Server
 
   @doc """
+  Returns whether the current client declares support for MCP App HTML.
+
+  Checks the `io.modelcontextprotocol/ui` extension for
+  `text/html;profile=mcp-app` in the handler context's client capabilities.
+  This uses the same check as tool listing and dispatch. Use it to select
+  presentation details while keeping a meaningful text result for every client.
+  A capability declaration alone does not authorize a caller.
+  """
+  @spec apps_supported?(handler_context()) :: boolean()
+  defdelegate apps_supported?(context), to: AttestoMCP.Server
+
+  @doc """
   Atomically registers an MCP Skill and its integrity-bound resources.
 
   Enforces the Skills extension's 512-file and 16 MiB package ceiling. Because

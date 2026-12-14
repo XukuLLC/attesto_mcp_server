@@ -2,8 +2,8 @@ defmodule AttestoMCP.Server.Test do
   @moduledoc """
   Helpers for exercising a registered catalog in host test suites.
 
-  Each helper builds a JSON-RPC request, encodes and decodes it as JSON,
-  dispatches it through the supervised server, and returns the complete
+  Single-request helpers build a JSON-RPC request, encode and decode it as
+  JSON, dispatch it through the supervised server, and return the complete
   JSON-RPC response map. Requests take the same operation-scope,
   definition-scope, definition `authorize`, schema, handler, cache-hint, and
   final wire-output path as transport dispatch. Handlers are never called
@@ -30,7 +30,9 @@ defmodule AttestoMCP.Server.Test do
       AttestoMCP.Server.Test.discover(MyApp.MCP)
       AttestoMCP.Server.Test.list_tools(MyApp.MCP, cursor: next_cursor)
 
-  `request/4` sends any other method through the same builder.
+  `request/4` sends any other method through the same builder. For MCP Apps,
+  `app_client/0` supplies client options and `read_app!/3` follows a tool's
+  resource link through listing and reading, raising on failure.
 
   ## Boundaries
 
@@ -43,7 +45,7 @@ defmodule AttestoMCP.Server.Test do
 
   ## Options
 
-  Every helper accepts:
+  Request helpers accept:
 
     * `:principal` (default `"test-principal"`), `:tenant`, `:scopes`
       (default `[]`), and `:host_context`: the authenticated handler context.
@@ -62,16 +64,15 @@ defmodule AttestoMCP.Server.Test do
   List helpers also accept `:cursor`, and `complete/4` accepts
   `:completion_context` (the request's `context` member).
 
-  Protocol failures, including denied definitions, invalid schemas, missing
-  prompt arguments, invalid completion references, invalid cursors, handler
-  failures, and invalid outputs, are returned as the server's `"error"` or
-  `"result"` members. Malformed helper options and values that cannot be
-  represented as JSON raise `ArgumentError` because they are test setup
-  errors.
+  Single-request helpers return protocol failures, including denied definitions,
+  invalid schemas, missing prompt arguments, invalid completion references,
+  invalid cursors, handler failures, and invalid outputs, in the server's
+  `"error"` or `"result"` members. Malformed helper options and values that
+  cannot be represented as JSON raise `ArgumentError`.
   """
 
   alias AttestoMCP.Server
-  alias AttestoMCP.Server.{Error, JSONRPC}
+  alias AttestoMCP.Server.{Apps, Error, JSONRPC}
 
   @modern "2026-07-28"
   @generated_meta_keys [
@@ -146,6 +147,90 @@ defmodule AttestoMCP.Server.Test do
 
     send_request(server, "resources/read", %{"uri" => uri}, opts, @retry_options)
   end
+
+  @doc """
+  Returns request options for a modern client that supports MCP Apps.
+
+      opts = app_client() ++ [scopes: ["inventory.read"]]
+      list_tools(server, opts)
+      call_tool(server, "refresh_inventory", %{}, opts)
+
+  Omit these options to exercise the ordinary text fallback.
+  """
+  @spec app_client() :: [option()]
+  def app_client do
+    [
+      client_capabilities: %{
+        "extensions" => %{Apps.extension() => %{"mimeTypes" => [Apps.mime_type()]}}
+      }
+    ]
+  end
+
+  @doc """
+  Follows a tool's `_meta.ui.resourceUri` through `tools/list` and `resources/read`.
+
+  Searches successive pages for the named tool without calling it. Defaults
+  to `app_client/0` and honors an explicit `:client_capabilities` value. Both
+  methods receive the same common request options. Returns `%{uri: uri,
+  html: html, _meta: metadata}` with the decoded document and the resource
+  content's metadata, defaulting to an empty map.
+
+  Raises `ArgumentError` on a protocol failure, missing tool, missing link,
+  or invalid MCP App document. Use `list_tools/2` and `read_resource/3` to
+  assert on individual protocol errors.
+  """
+  @spec read_app!(AttestoMCP.Server.API.server(), String.t(), [option()]) ::
+          %{uri: String.t(), html: String.t(), _meta: map()}
+  def read_app!(server, name, opts \\ []) do
+    unless is_binary(name) and name != "",
+      do: raise(ArgumentError, "tool name must be a non-empty string")
+
+    opts = Keyword.merge(app_client(), options!(opts, @common_options))
+    uri = app_uri!(server, name, opts)
+    result = server |> read_resource(uri, opts) |> app_result!("resources/read", uri)
+    mime = Apps.mime_type()
+
+    with %{"contents" => [%{"uri" => ^uri, "mimeType" => ^mime} = content]} <- result,
+         {:ok, html} <- app_html(content),
+         :ok <- Apps.validate_html(html) do
+      %{uri: uri, html: html, _meta: Map.get(content, "_meta", %{})}
+    else
+      _ ->
+        raise ArgumentError,
+              "resources/read did not return a valid #{mime} document for #{inspect(uri)}"
+    end
+  end
+
+  defp app_uri!(server, name, opts) do
+    page = server |> list_tools(opts) |> app_result!("tools/list", name)
+
+    case Enum.find(page["tools"], &(&1["name"] == name)) do
+      nil when is_map_key(page, "nextCursor") ->
+        app_uri!(server, name, Keyword.put(opts, :cursor, page["nextCursor"]))
+
+      nil ->
+        raise ArgumentError, "tools/list did not include #{inspect(name)}"
+
+      %{"_meta" => %{"ui" => %{"resourceUri" => "ui://" <> rest = uri}}} when rest != "" ->
+        uri
+
+      _tool ->
+        raise ArgumentError, "tool #{inspect(name)} has no valid _meta.ui.resourceUri link"
+    end
+  end
+
+  defp app_result!(%{"result" => result}, _method, _target), do: result
+
+  defp app_result!(%{"error" => error}, method, target) do
+    reason = get_in(error, ["data", "reason"]) || error["message"]
+
+    raise ArgumentError,
+          "#{method} failed for #{inspect(target)} (#{error["code"]}, #{reason})"
+  end
+
+  defp app_html(%{"text" => text}), do: {:ok, text}
+  defp app_html(%{"blob" => blob}), do: Base.decode64(blob)
+  defp app_html(_content), do: :error
 
   @doc "Retrieves a prompt with string arguments."
   @spec get_prompt(AttestoMCP.Server.API.server(), String.t(), map(), [option()]) :: map()

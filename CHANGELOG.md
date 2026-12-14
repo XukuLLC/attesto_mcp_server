@@ -12,6 +12,10 @@
 - `AttestoMCP.Server.API.app_only!/1` marks a tool registration for use by
   views on the same server connection. It preserves unrelated metadata and
   rejects conflicting UI entries without attaching a resource.
+- `AttestoMCP.Server.API.apps_supported?/1` checks the current client's MCP
+  Apps media type. `AttestoMCP.Server.Test.app_client/0` supplies test request
+  options, and `read_app!/3` follows a tool's advertised link to its HTML and
+  resource metadata.
 
 ### Security
 

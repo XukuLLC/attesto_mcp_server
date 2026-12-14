@@ -224,13 +224,14 @@ defmodule AttestoMCP.Server.Apps do
 
   defp validate_html_source(html), do: validate_html(html)
 
-  defp validate_html(html) when is_binary(html) and byte_size(html) > 0 do
+  @spec validate_html(term()) :: :ok | {:error, :invalid_app_html}
+  def validate_html(html) when is_binary(html) and byte_size(html) > 0 do
     if String.valid?(html) and Regex.match?(~r/<html(?:\s|>)/iu, html),
       do: :ok,
       else: {:error, :invalid_app_html}
   end
 
-  defp validate_html(_html), do: {:error, :invalid_app_html}
+  def validate_html(_html), do: {:error, :invalid_app_html}
 
   defp validate_optional_text(nil), do: :ok
 
