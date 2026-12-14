@@ -192,6 +192,13 @@ defmodule AttestoMCP.Server do
   def app_registrations!(tool_name, tool_definition, app_definition),
     do: Apps.registrations!(tool_name, tool_definition, app_definition)
 
+  @doc """
+  Marks a tool registration as app-only without linking it to a resource.
+  See `AttestoMCP.Server.API.app_only!/1` for metadata and visibility rules.
+  """
+  @spec app_only!({:tool, String.t(), definition()}) :: {:tool, String.t(), map()}
+  def app_only!(registration), do: Apps.app_only!(registration)
+
   @doc "Atomically registers an MCP Skill entry and all of its resources."
   @spec register_skill(pid() | atom(), String.t(), definition()) :: :ok | {:error, term()}
   def register_skill(server, uri, package) do

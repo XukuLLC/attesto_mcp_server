@@ -279,6 +279,22 @@ defmodule AttestoMCP.Server.API do
     to: AttestoMCP.Server
 
   @doc """
+  Marks one `{:tool, name, definition}` registration as callable by MCP Apps
+  on the same server connection. The tool has no linked resource.
+
+  Sets `_meta.ui.visibility` to `["app"]` and preserves other metadata.
+  Raises `ArgumentError` for a non-tool registration, repeated keyword fields,
+  conflicting or invalid `_meta`, or an existing `ui` or `ui/resourceUri` entry.
+  The registry still validates the tool when the catalog is installed.
+
+  Clients without MCP Apps support cannot list or call the tool. An app-capable
+  host must omit it from the model's tool list. Configure the tool's own
+  scopes and authorization callback as usual.
+  """
+  @spec app_only!({:tool, String.t(), definition()}) :: {:tool, String.t(), map()}
+  defdelegate app_only!(registration), to: AttestoMCP.Server
+
+  @doc """
   Atomically registers an MCP Skill and its integrity-bound resources.
 
   Enforces the Skills extension's 512-file and 16 MiB package ceiling. Because

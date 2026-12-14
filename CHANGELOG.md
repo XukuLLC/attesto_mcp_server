@@ -9,6 +9,9 @@
   server loads and validates the document on each authorized `resources/read`
   and supplies the same URI, media type, and `_meta.ui` as for static HTML.
   A missing asset can become available without restarting the server.
+- `AttestoMCP.Server.API.app_only!/1` marks a tool registration for use by
+  views on the same server connection. It preserves unrelated metadata and
+  rejects conflicting UI entries without attaching a resource.
 
 ### Security
 

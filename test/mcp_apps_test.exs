@@ -107,6 +107,37 @@ defmodule AttestoMCP.Server.MCPAppsTest do
       refute Map.has_key?(fallback, "_meta")
     end
 
+    test "#{revision} app_only! keeps sibling metadata and needs no linked resource" do
+      tool = %{
+        "_meta" => %{"com.example/keep" => "preserved"},
+        "handler" => fn _, _ -> {:ok, "refreshed"} end
+      }
+
+      registration = API.app_only!({:tool, "refresh", tool})
+      server = start_supervised!({Server, registrations: [registration]})
+      {app, handshake} = connect(server, @revision, @declared)
+      plain = endpoint(server, @revision, %{})
+
+      assert %{"result" => %{"capabilities" => %{"extensions" => %{@extension => %{}}}}} =
+               handshake
+
+      assert %{"result" => %{"tools" => [%{"name" => "refresh", "_meta" => meta}]}} =
+               request(app, "tools/list", %{})
+
+      assert meta == %{
+               "ui" => %{"visibility" => ["app"]},
+               "com.example/keep" => "preserved"
+             }
+
+      assert %{"result" => %{"content" => [%{"text" => "refreshed"}]}} =
+               request(app, "tools/call", %{"name" => "refresh"})
+
+      assert %{"result" => %{"tools" => []}} = request(plain, "tools/list", %{})
+
+      assert %{"error" => %{"code" => -32_602}} =
+               request(plain, "tools/call", %{"name" => "refresh"})
+    end
+
     test "#{revision} enforces _meta.ui.visibility=[\"app\"] on generic tools without resourceUri" do
       {:ok, server} = API.start_link([])
       owner = self()
@@ -203,6 +234,63 @@ defmodule AttestoMCP.Server.MCPAppsTest do
                request(with_ui, "tools/call", %{"name" => "app_only_helper"})
 
       assert_receive {^ref, :app_only_called}
+    end
+  end
+
+  test "app_only! keeps the original tool policy and normalizes keyword definitions" do
+    definition = [
+      _meta: %{"com.example/tag" => "inventory"},
+      required_scopes: ["inventory.read"],
+      authorize: fn context -> context.principal == "owner" end,
+      handler: fn _, _ -> {:ok, "ok"} end
+    ]
+
+    assert {:tool, "refresh", tool} = Server.app_only!({:tool, "refresh", definition})
+    assert tool._meta["ui"] == %{"visibility" => ["app"]}
+    assert update_in(tool._meta, &Map.delete(&1, "ui")) == Map.new(definition)
+  end
+
+  test "app_only! rejects conflicting metadata using the linked tool checks" do
+    for {definition, reason} <- [
+          {%{"_meta" => %{}, _meta: %{}}, :conflicting_tool_meta},
+          {%{_meta: nil}, :invalid_tool_meta},
+          {%{"_meta" => []}, :invalid_tool_meta},
+          {%{_meta: %{ui: %{visibility: ["invalid"]}}}, :duplicate_tool_ui},
+          {%{"_meta" => %{"ui" => @tool_ui}}, :duplicate_tool_ui},
+          {%{_meta: %{"ui/resourceUri" => @uri}}, :duplicate_tool_ui}
+        ] do
+      assert {:error, ^reason} =
+               API.app_registrations("refresh", definition, uri: @uri, html: @html)
+
+      error = assert_raise ArgumentError, fn -> API.app_only!({:tool, "refresh", definition}) end
+      assert error.message =~ inspect(reason)
+    end
+  end
+
+  test "app_only! refuses repeated keyword fields and the atom form of the legacy link" do
+    for duplicate <- [
+          [_meta: %{"com.example/keep" => true}, _meta: %{}],
+          [required_scopes: ["board.read"], required_scopes: []]
+        ] do
+      assert_raise ArgumentError, ~r/duplicate_tool_field/, fn ->
+        API.app_only!({:tool, "refresh", duplicate})
+      end
+    end
+
+    assert_raise ArgumentError, ~r/duplicate_tool_ui/, fn ->
+      API.app_only!({:tool, "refresh", %{_meta: %{"ui/resourceUri": @uri}}})
+    end
+  end
+
+  test "app_only! rejects malformed registrations" do
+    for invalid <- [
+          {:resource, @uri, %{}},
+          {:tool, nil, %{}},
+          {:tool, "", %{}},
+          {:tool, "refresh", :bad},
+          %{}
+        ] do
+      assert_raise ArgumentError, fn -> API.app_only!(invalid) end
     end
   end
 
