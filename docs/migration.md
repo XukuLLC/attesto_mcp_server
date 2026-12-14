@@ -1,5 +1,18 @@
 # Migration runbook
 
+## 3.18 MCP Apps and dependency requirements
+
+Version 3.18 requires `plug >= 1.20.6 and < 2.0.0`. If your application
+includes Mint, use `mint >= 1.12.0 and < 2.0.0`. No storage migration is
+required.
+
+Existing static MCP App registrations keep working. If you registered
+placeholder HTML and replaced the resource handler to read a compiled asset,
+pass `html: fn -> File.read(path) end` directly to the registration helper
+and remove the handler replacement. The server validates each document and
+keeps the configured UI metadata. An unavailable file fails that read, and
+the next read tries again. See the [MCP App examples](usage.md#serving-an-mcp-app).
+
 ## Rolling deploy from 3.15.1 (struct-free session bindings)
 
 The database schema is unchanged; no migration applies. Durable session records
