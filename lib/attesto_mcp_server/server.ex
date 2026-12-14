@@ -199,6 +199,10 @@ defmodule AttestoMCP.Server do
   @spec app_only!({:tool, String.t(), definition()}) :: {:tool, String.t(), map()}
   def app_only!(registration), do: Apps.app_only!(registration)
 
+  @doc "Returns whether the current handler context declares support for MCP App HTML."
+  @spec apps_supported?(context()) :: boolean()
+  def apps_supported?(context), do: Apps.supported?(context)
+
   @doc "Atomically registers an MCP Skill entry and all of its resources."
   @spec register_skill(pid() | atom(), String.t(), definition()) :: :ok | {:error, term()}
   def register_skill(server, uri, package) do

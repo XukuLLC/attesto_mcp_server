@@ -324,6 +324,15 @@ defmodule AttestoMCP.Server.MCPAppsTest do
   test "the extension helper does not fall back to raw request metadata" do
     context = %{request_meta: %{@capabilities_key => @declared}}
     assert :error = API.client_extension(context, @extension)
+    refute API.apps_supported?(context)
+
+    for capabilities <- [
+          @spoofed,
+          %{},
+          %{"extensions" => %{@extension => %{}}} | @malformed_capabilities
+        ] do
+      refute API.apps_supported?(%{client_capabilities: capabilities})
+    end
 
     assert :error =
              API.client_extension(
@@ -363,12 +372,10 @@ defmodule AttestoMCP.Server.MCPAppsTest do
   end
 
   defp present_inventory(_tool, context) do
-    with {:ok, %{"mimeTypes" => types}} when is_list(types) <-
-           API.client_extension(context, @extension),
-         true <- @mime in types do
+    if API.apps_supported?(context) do
       {:ok, %{"_meta" => %{"ui" => @tool_ui}}}
     else
-      _ -> :default
+      :default
     end
   end
 

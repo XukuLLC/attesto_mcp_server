@@ -1113,8 +1113,9 @@ MCPTest.call_tool(
 version and client-capability keys and raises if `:meta` sets them.
 `:request_state` and `:input_responses` send modern retry fields, `:cursor`
 continues a list, and `:completion_context` sets the completion request's
-`context`. Every helper returns the complete JSON-RPC response, including
-protocol errors. Malformed setup raises `ArgumentError`.
+`context`. Single-request helpers return the complete JSON-RPC response,
+including protocol errors. Malformed setup raises `ArgumentError`. For a
+combined tool listing and UI resource read, see [Testing an MCP App](#testing-an-mcp-app).
 
 Keep the method, selected definition, original arguments, application metadata,
 and authenticated identity unchanged across retry rounds. Use a new JSON-RPC
@@ -2150,10 +2151,50 @@ It raises `ArgumentError` for invalid or conflicting `_meta` values and existing
 `tools/list` and must omit it from the model's tool list. Clients without
 MCP Apps support cannot list or call it.
 
-The generic `_meta.ui`, `:capabilities`, `tool_presentation`, and
-`client_extension/2` APIs remain available for dynamic or experimental MCP App
-variants. Registered UI metadata still receives automatic per-client
-negotiation.
+Inside a handler, `API.apps_supported?(context)` checks for the same extension
+and media type the server uses for tool visibility. Use it to decide whether
+to supply view data alongside a meaningful text result. The generic `_meta.ui`,
+`:capabilities`, `tool_presentation`, and `client_extension/2` APIs remain
+available for custom variants.
+
+### Testing an MCP App
+
+Exercise the same catalog with and without Apps support. Given the inventory
+tool and the supporting tool above, both clients can have the same scopes.
+
+```elixir
+alias AttestoMCP.Server.Test
+
+plain = [scopes: ["inventory.read"]]
+app = Test.app_client() ++ plain
+
+%{uri: uri, html: html, _meta: meta} = Test.read_app!(server, "inventory", app)
+assert String.starts_with?(uri, "ui://")
+assert html =~ "Inventory"
+assert meta["ui"]["csp"]["connectDomains"] == ["https://api.example.com"]
+assert %{"result" => %{"content" => [_]}} =
+         Test.call_tool(server, "refresh_inventory", %{}, app)
+
+assert %{"result" => %{"tools" => [%{"name" => "inventory"} = tool]}} =
+         Test.list_tools(server, plain)
+refute get_in(tool, ["_meta", "ui"])
+assert %{"result" => %{"content" => [%{"text" => "There are three items in stock."}]}} =
+         Test.call_tool(server, "inventory", %{}, plain)
+assert %{"error" => %{"code" => -32_602}} =
+         Test.call_tool(server, "refresh_inventory", %{}, plain)
+```
+
+`Test.read_app!/3` defaults to an app-capable client. Explicit
+`:client_capabilities` replace that default. The helper follows pagination
+in `tools/list`, reads the named tool's `_meta.ui.resourceUri`, and checks
+the returned URI, media type, and document. It decodes Base64 HTML when a
+custom resource uses `blob`. The returned `:_meta` comes from the resource
+content and defaults to `%{}`. A missing tool or link, a failed request, or
+invalid content raises `ArgumentError`.
+
+For a browser test in your application, load that HTML through the host's
+sandbox, simulate the `ui/initialize` handshake, and forward permitted
+`tools/call` messages to `Test.call_tool/4` with the same client options.
 
 ### Serving MCP Skills
 
