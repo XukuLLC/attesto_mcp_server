@@ -2085,13 +2085,47 @@ alias AttestoMCP.Server.API
 })
 ```
 
-Use `app_registrations!/3` in a startup `:registrations` catalog. The app
-resource inherits the tool's scopes and authorization callback, so a client
-cannot fetch the UI for a tool it cannot see. CSP supports connect, resource,
-frame, and base-URI domain lists; permissions support camera, microphone,
-geolocation, and clipboard writes. The static HTML must be a complete UTF-8
-document. Data remains in the tool result rather than being embedded into the
-template.
+The resource inherits the tool's required scopes, alternative scope sets,
+and authorization callback. The server's `resources/read` cache policy applies
+to both inline HTML and callbacks. The resource descriptor and read contents
+both carry the configured CSP, permissions, domain, and border preference in
+`_meta.ui`. CSP supports connect, resource, frame, and base-URI domain lists.
+Permissions support camera, microphone, geolocation, and clipboard writes.
+
+#### Loading HTML after startup
+
+When an asset build can finish after the server starts, pass a zero-argument
+function as `:html`. For example, build the startup catalog with
+`app_registrations!/3` and read the compiled file on demand.
+
+```elixir
+path = Application.app_dir(:my_app, "priv/static/inventory.html")
+
+registrations =
+  API.app_registrations!("inventory", %{
+    handler: fn _, _ -> {:ok, "There are three items in stock."} end
+  }, %{
+    uri: "ui://inventory/dashboard",
+    html: fn -> File.read(path) end,
+    csp: %{connect_domains: ["https://api.example.com"]}
+  })
+
+{:ok, server} = API.start_link(registrations: registrations)
+```
+
+`register_app/4` and both registration builders accept the same `:html` values.
+A string is checked at registration. A callback is checked for arity then
+invoked on each authorized `resources/read`. It can return a document directly,
+`{:ok, document}`, or `{:error, reason}`. Each document must be non-empty UTF-8
+with an opening `<html>` tag, which may have attributes. Invalid documents,
+errors, and exceptions follow the usual resource handler error path. If the
+file is missing, the next read tries again without a restart or a new catalog.
+
+`{MyApp.Inventory, :html}` calls `MyApp.Inventory.html/0`. A three-tuple such as
+`{File, :read, [path]}` passes only the configured arguments and follows the
+usual `host_callback_order: :call_args_first` requirement for non-empty argument
+lists. The callback receives no input or caller context. Hosts may prefetch
+and cache the template, so put user-specific data in the tool result.
 
 The generic `_meta.ui`, `:capabilities`, `tool_presentation`, and
 `client_extension/2` APIs remain available for dynamic or experimental MCP App

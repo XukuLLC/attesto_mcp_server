@@ -165,7 +165,12 @@ defmodule AttestoMCP.Server do
   def register_completion(server, name, definition),
     do: register(server, :completion, name, definition)
 
-  @doc "Atomically registers an MCP App tool and its HTML resource."
+  @doc """
+  Atomically registers an MCP App tool and its HTML resource.
+
+  The app's `:html` may be a document or a callback such as `&MyApp.Board.html/0`
+  that runs on each authorized read. See `AttestoMCP.Server.API.register_app/4`.
+  """
   @spec register_app(pid() | atom(), String.t(), definition(), definition()) ::
           :ok | {:error, term()}
   def register_app(server, tool_name, tool_definition, app_definition) do
@@ -175,13 +180,13 @@ defmodule AttestoMCP.Server do
     end
   end
 
-  @doc "Builds the atomic registrations for an MCP App tool and resource."
+  @doc "Builds MCP App registrations with the same HTML options as `register_app/4`."
   @spec app_registrations(String.t(), definition(), definition()) ::
           {:ok, [Registry.registration()]} | {:error, term()}
   def app_registrations(tool_name, tool_definition, app_definition),
     do: Apps.registrations(tool_name, tool_definition, app_definition)
 
-  @doc "Builds MCP App registrations, raising when the definition is invalid."
+  @doc "Like `app_registrations/3`, but raises on invalid input without running HTML callbacks."
   @spec app_registrations!(String.t(), definition(), definition()) ::
           [Registry.registration()]
   def app_registrations!(tool_name, tool_definition, app_definition),

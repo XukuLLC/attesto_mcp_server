@@ -244,19 +244,36 @@ defmodule AttestoMCP.Server.API do
   @spec register_completion(server(), String.t(), definition()) :: :ok | {:error, term()}
   defdelegate register_completion(server, name, definition), to: AttestoMCP.Server
 
-  @doc "Atomically registers an MCP App tool and its `ui://` HTML resource."
+  @doc """
+  Atomically registers an MCP App tool and its `ui://` HTML resource.
+
+  Set `:html` to a UTF-8 document with an opening `<html>` tag or to a callback
+  such as `fn -> File.read(path) end`. A callback accepts no request arguments
+  and returns the document, `{:ok, document}`, or `{:error, reason}`. The
+  `{module, function}` and `{module, function, args}` forms follow
+  `AttestoMCP.Server.HostCallback`.
+
+  Registration validates a string immediately. For a callback, it checks the
+  arity and validates the returned document on each authorized `resources/read`.
+  The server supplies the URI, media type, and UI metadata in both cases.
+  Hosts may cache the document, so keep caller-specific data in tool results.
+  """
   @spec register_app(server(), String.t(), definition(), definition()) ::
           :ok | {:error, term()}
   defdelegate register_app(server, tool_name, tool_definition, app_definition),
     to: AttestoMCP.Server
 
-  @doc "Builds startup registrations for an MCP App without mutating a server."
+  @doc "Builds startup registrations with the same HTML options as `register_app/4`."
   @spec app_registrations(String.t(), definition(), definition()) ::
           {:ok, [registration()]} | {:error, term()}
   defdelegate app_registrations(tool_name, tool_definition, app_definition),
     to: AttestoMCP.Server
 
-  @doc "Builds startup registrations for an MCP App, raising on invalid input."
+  @doc """
+  Like `app_registrations/3`, but raises on invalid registration input.
+  An HTML callback runs only when the resource is read. Its errors follow
+  the normal resource handler error path.
+  """
   @spec app_registrations!(String.t(), definition(), definition()) :: [registration()]
   defdelegate app_registrations!(tool_name, tool_definition, app_definition),
     to: AttestoMCP.Server

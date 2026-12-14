@@ -1,7 +1,7 @@
 defmodule AttestoMCP.Server.Apps do
   @moduledoc false
 
-  alias AttestoMCP.Server.Registry
+  alias AttestoMCP.Server.{HostCallback, Registry}
 
   @extension "io.modelcontextprotocol/ui"
   @mime_type "text/html;profile=mcp-app"
@@ -72,6 +72,11 @@ defmodule AttestoMCP.Server.Apps do
       {:error, {:invalid_app_csp, field}} ->
         raise ArgumentError,
               "invalid MCP App CSP entry in #{field}: expected an https or wss origin with optional port and optional leading *. wildcard label"
+
+      {:error, {:callback_order_unconfirmed, :html}} ->
+        raise ArgumentError,
+              "MCP App HTML callbacks with extra arguments require " <>
+                "`config :attesto_mcp_server, host_callback_order: :call_args_first`"
 
       {:error, reason} ->
         raise ArgumentError, "invalid MCP App registration: #{inspect(reason)}"
@@ -162,7 +167,7 @@ defmodule AttestoMCP.Server.Apps do
 
   defp validate_app(app) do
     with :ok <- validate_uri(app[:uri]),
-         :ok <- validate_html(app[:html]),
+         :ok <- validate_html_source(app[:html]),
          :ok <- validate_optional_text(app[:name]),
          :ok <- validate_optional_text(app[:description]),
          :ok <- validate_visibility(app[:visibility]),
@@ -181,6 +186,28 @@ defmodule AttestoMCP.Server.Apps do
   end
 
   defp validate_uri(_uri), do: {:error, :invalid_app_uri}
+
+  defp validate_html_source(fun) when is_function(fun, 0), do: :ok
+
+  defp validate_html_source({module, function}),
+    do: validate_html_source({module, function, []})
+
+  # Check for a proper argument list before HostCallback counts the arguments.
+  defp validate_html_source({module, function, args} = callback)
+       when is_atom(module) and is_atom(function) and length(args) >= 0 do
+    cond do
+      not HostCallback.order_confirmed?(callback) ->
+        {:error, {:callback_order_unconfirmed, :html}}
+
+      HostCallback.valid?(callback, 0) ->
+        :ok
+
+      true ->
+        {:error, :invalid_app_html}
+    end
+  end
+
+  defp validate_html_source(html), do: validate_html(html)
 
   defp validate_html(html) when is_binary(html) and byte_size(html) > 0 do
     if String.valid?(html) and Regex.match?(~r/<html(?:\s|>)/iu, html),
@@ -423,13 +450,8 @@ defmodule AttestoMCP.Server.Apps do
       |> maybe_put("domain", app[:domain])
       |> maybe_put("prefersBorder", app[:prefers_border])
 
-    content =
-      %{
-        "uri" => app.uri,
-        "mimeType" => @mime_type,
-        "text" => app.html
-      }
-      |> maybe_put("_meta", if(ui_meta == %{}, do: nil, else: %{"ui" => ui_meta}))
+    meta = if ui_meta != %{}, do: %{"ui" => ui_meta}
+    content = maybe_put(%{"uri" => app.uri, "mimeType" => @mime_type}, "_meta", meta)
 
     description =
       app[:description] || Map.get(tool_definition, :description) ||
@@ -439,7 +461,7 @@ defmodule AttestoMCP.Server.Apps do
       name: app[:name] || tool_name,
       description: description,
       mime_type: @mime_type,
-      _meta: if(ui_meta == %{}, do: %{}, else: %{"ui" => ui_meta}),
+      _meta: meta || %{},
       required_scopes:
         definition_value(tool_definition, :required_scopes, ["required_scopes", "requiredScopes"]) ||
           [],
@@ -450,10 +472,29 @@ defmodule AttestoMCP.Server.Apps do
         ]) || [],
       authorize: definition_value(tool_definition, :authorize, ["authorize"]),
       cache: definition_value(tool_definition, :cache, ["cache"]),
-      handler: fn _input, _context -> {:ok, content} end
+      handler: resource_handler(app.html, content)
     }
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.new()
+  end
+
+  defp resource_handler(html, content) when is_binary(html) do
+    content = Map.put(content, "text", html)
+    fn _input, _context -> {:ok, content} end
+  end
+
+  defp resource_handler(callback, content) do
+    fn _input, _context ->
+      case HostCallback.invoke(callback, []) do
+        {:error, _reason} = error -> error
+        {:ok, html} -> html_content(content, html)
+        html -> html_content(content, html)
+      end
+    end
+  end
+
+  defp html_content(content, html) do
+    with :ok <- validate_html(html), do: {:ok, Map.put(content, "text", html)}
   end
 
   defp definition_value(definition, atom_key, string_keys) do
