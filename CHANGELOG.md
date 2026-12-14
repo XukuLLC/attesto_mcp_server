@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- MCP App `html:` accepts a callback as well as a static document in
+  `register_app/4`, `app_registrations/3`, and `app_registrations!/3`. The
+  server loads and validates the document on each authorized `resources/read`
+  and supplies the same URI, media type, and `_meta.ui` as for static HTML.
+  A missing asset can become available without restarting the server.
+
 ### Security
 
 - Requires `plug >= 1.20.6 and < 2.0.0` (was `>= 1.20.4`) for the Plug 1.20.5
