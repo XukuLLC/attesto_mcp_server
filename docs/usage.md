@@ -500,8 +500,8 @@ dependency:
 ```elixir
 defp deps do
   [
-    {:attesto_mcp_server, "~> 3.15"},
-    {:bandit, ">= 1.14.1 and < 2.0.0"}
+    {:attesto_mcp_server, "~> 3.17"},
+    {:bandit, ">= 1.16.0 and < 2.0.0"}
   ]
 end
 ```

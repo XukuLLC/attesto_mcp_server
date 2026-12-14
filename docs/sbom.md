@@ -11,7 +11,7 @@ coordinated candidates are under review.
 |---|---:|---|---|
 | attesto | `>= 2.39.0 and < 3.0.0` | MIT | direct; attesto_mcp |
 | attesto_mcp | `>= 2.15.0 and < 3.0.0` | MIT | direct |
-| plug | `>= 1.20.4 and < 2.0.0` | Apache-2.0 | direct |
+| plug | `>= 1.20.6 and < 2.0.0` | Apache-2.0 | direct |
 | jason | `>= 1.4.1 and < 2.0.0` | Apache-2.0 | direct |
 | jsv | `~> 0.28.0` | Apache-2.0 | direct |
 | idna | `~> 8.0` | MIT | direct; jsv |
@@ -63,8 +63,8 @@ web-server invariant against the production dependency tree.
 
 Igniter is a declared optional, non-runtime MIT-licensed installer dependency
 (`>= 0.6.0 and < 0.8.1 or >= 0.8.4 and < 1.0.0`; 0.8.4 in the observed
-development resolution). Optional Mint requires `>= 1.10.2 and < 2.0.0`, with
-1.11.0 resolved, to exclude the disclosed vulnerable HTTP-client versions.
+development resolution). Optional Mint requires `>= 1.12.0 and < 2.0.0`, with
+1.12.0 resolved, to exclude the disclosed vulnerable HTTP-client versions.
 The project-level
 production tree displays its optional tooling graph, including Req, Finch, and
 Mint; those are not part of the base consumer runtime and no Igniter or HTTP

@@ -117,16 +117,16 @@ defmodule AttestoMCP.Server.DependencyRequirementsTest do
     end
   end
 
-  test "Bandit requires the 1.14.1 floor and stays on the 1.x line" do
+  test "Bandit requires the 1.16.0 floor and stays on the 1.x line" do
     {:bandit, requirement, opts} = dependency!(:bandit)
     assert opts[:only] == [:dev, :test]
 
-    for version <- ~w(1.14.1 1.15.0 1.99.0) do
+    for version <- ~w(1.16.0 1.99.0) do
       assert Version.match?(version, requirement),
              "expected #{inspect(requirement)} to admit #{version}"
     end
 
-    for version <- ~w(1.6.0 1.14.0 2.0.0) do
+    for version <- ~w(1.6.0 1.14.0 1.14.1 1.15.0 2.0.0) do
       refute Version.match?(version, requirement),
              "expected #{inspect(requirement)} to reject #{version}"
     end

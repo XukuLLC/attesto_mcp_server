@@ -140,9 +140,13 @@ VM memory when `packet_size` is near `UINT_MAX`). Run this package on OTP
 and `inets` fixes. OTP 26 has received no security patches since OTP 29.0
 shipped.
 
-When hosting the Plug over Bandit, use Bandit `>= 1.14.1` (`>= 1.14.1 and < 2.0.0`)
-so HTTP/2 request bodies are accumulated into a single binary instead of
-retaining per-frame chunks across small DATA frames (GHSA-pxjf-g536-7r93).
+When hosting the Plug over Bandit, use Bandit `>= 1.16.0` (`>= 1.16.0 and < 2.0.0`)
+and hpax `>= 1.1.1`. Bandit 1.14.1 accumulates HTTP/2 request bodies into a
+single binary instead of retaining per-frame chunks across small DATA frames
+(GHSA-pxjf-g536-7r93), and Bandit 1.16.0 accepts HTTP/1 headers up to 32,768
+bytes by default, which RFC 9449 DPoP proofs signed with ML-DSA keys need.
+hpax 1.1.1 bounds the HTTP/2 header compression state that a client controls
+(EEF-CVE-2026-139970, EEF-CVE-2026-144493).
 
 ## Post-quantum deployment posture
 

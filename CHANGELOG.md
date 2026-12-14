@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Requires `plug >= 1.20.6 and < 2.0.0` (was `>= 1.20.4`) for the Plug 1.20.5
+  query, JSON and multipart parser limits (CVE-2026-130409, CVE-2026-135639).
+- Requires optional `mint >= 1.12.0 and < 2.0.0` (was `>= 1.10.2`). Mint 1.12.0
+  fixes EEF-CVE-2026-144982, where a trust store holding a server's own
+  end-entity certificate let the holder of that certificate's key pass for any
+  hostname, and five client resource-exhaustion advisories (EEF-CVE-2026-134902,
+  -140329, -142018, -143856, -144881).
+
+### Documentation
+
+- SECURITY.md and the Bandit examples recommend Bandit `>= 1.16.0` and hpax `>=
+  1.1.1` (was Bandit `>= 1.14.1`). Bandit 1.16.0 accepts HTTP/1 headers up to
+  32,768 bytes by default, which RFC 9449 DPoP proofs signed with ML-DSA keys
+  need, and hpax 1.1.1 fixes EEF-CVE-2026-139970 and EEF-CVE-2026-144493 in
+  HTTP/2 header compression.
+
 ## [3.17.0] - 2026-12-11
 
 The installer requires `attesto_phoenix >= 5.4.0 and < 6.0.0`.
