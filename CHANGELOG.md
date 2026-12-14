@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## [3.18.0] - 2026-12-14
+
+MCP Apps can now load HTML after startup. This release also raises the
+minimum versions of Plug and optional Mint. See the
+[upgrade notes](docs/migration.md).
 
 ### Added
 
@@ -29,8 +33,8 @@
 
 ### Documentation
 
-- SECURITY.md and the Bandit examples recommend Bandit `>= 1.16.0` and hpax `>=
-  1.1.1` (was Bandit `>= 1.14.1`). Bandit 1.16.0 accepts HTTP/1 headers up to
+- `SECURITY.md` and the Bandit examples recommend Bandit `>= 1.16.0` and
+  hpax `>= 1.1.1` (was Bandit `>= 1.14.1`). Bandit 1.16.0 accepts HTTP/1 headers up to
   32,768 bytes by default, which RFC 9449 DPoP proofs signed with ML-DSA keys
   need, and hpax 1.1.1 fixes EEF-CVE-2026-139970 and EEF-CVE-2026-144493 in
   HTTP/2 header compression.

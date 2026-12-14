@@ -2,21 +2,24 @@
 
 ## Declared dependency floors
 
-This release declares these security and interoperability floors. A
-release SBOM must be generated from the dependency graph resolved for that
-build; the repository lock may still name the last public releases while the
-coordinated candidates are under review.
+These are the direct requirements in the 3.18.0 Hex package. The archive
+omits `mix.lock`, so generate a release SBOM from the dependency graph
+resolved for your build.
 
 | Component | Declared range | License policy | Production path |
 |---|---:|---|---|
 | attesto | `>= 2.39.0 and < 3.0.0` | MIT | direct; attesto_mcp |
 | attesto_mcp | `>= 2.15.0 and < 3.0.0` | MIT | direct |
+| jose | `>= 1.11.13 and < 2.0.0` | MIT | direct |
 | plug | `>= 1.20.6 and < 2.0.0` | Apache-2.0 | direct |
 | jason | `>= 1.4.1 and < 2.0.0` | Apache-2.0 | direct |
 | jsv | `~> 0.28.0` | Apache-2.0 | direct |
 | idna | `~> 8.0` | MIT | direct; jsv |
+| telemetry | `~> 1.2` | Apache-2.0 | direct |
 | ecto | `>= 3.14.3 and < 4.0.0` | Apache-2.0 | optional direct |
 | db_connection | `>= 2.10.3` | Apache-2.0 | optional direct |
+| igniter | `>= 0.6.0 and < 0.8.1 or >= 0.8.4 and < 1.0.0` | MIT | optional installer |
+| mint | `>= 1.12.0 and < 2.0.0` | Apache-2.0 | optional direct |
 
 ## Historical production dependency inventory (2.3.0 evidence)
 
@@ -63,8 +66,8 @@ web-server invariant against the production dependency tree.
 
 Igniter is a declared optional, non-runtime MIT-licensed installer dependency
 (`>= 0.6.0 and < 0.8.1 or >= 0.8.4 and < 1.0.0`; 0.8.4 in the observed
-development resolution). Optional Mint requires `>= 1.12.0 and < 2.0.0`, with
-1.12.0 resolved, to exclude the disclosed vulnerable HTTP-client versions.
+development resolution). Optional Mint requires `>= 1.10.2 and < 2.0.0`, with
+1.11.0 resolved, to exclude the disclosed vulnerable HTTP-client versions.
 The project-level
 production tree displays its optional tooling graph, including Req, Finch, and
 Mint; those are not part of the base consumer runtime and no Igniter or HTTP
