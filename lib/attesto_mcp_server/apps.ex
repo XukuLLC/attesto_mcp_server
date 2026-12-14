@@ -49,7 +49,7 @@ defmodule AttestoMCP.Server.Apps do
     with {:ok, tool_definition} <- definition_map(tool_definition),
          {:ok, app} <- canonical_app(app_definition),
          :ok <- validate_app(app),
-         {:ok, tool_definition} <- put_tool_ui(tool_definition, app),
+         {:ok, tool_definition} <- put_tool_ui(tool_definition, linked_ui(app)),
          resource_definition <- resource_definition(tool_name, tool_definition, app) do
       {:ok,
        [
@@ -82,6 +82,21 @@ defmodule AttestoMCP.Server.Apps do
         raise ArgumentError, "invalid MCP App registration: #{inspect(reason)}"
     end
   end
+
+  @spec app_only!({:tool, String.t(), map() | keyword()}) :: {:tool, String.t(), map()}
+  def app_only!({:tool, name, definition}) when is_binary(name) and name != "" do
+    with {:ok, tool} <- definition_map(definition),
+         :ok <- validate_standalone_keys(definition, tool),
+         {:ok, tool} <- put_tool_ui(tool, %{"visibility" => ["app"]}) do
+      {:tool, name, tool}
+    else
+      {:error, reason} ->
+        raise ArgumentError, "invalid app-only tool registration: #{inspect(reason)}"
+    end
+  end
+
+  def app_only!(_registration),
+    do: raise(ArgumentError, "expected a {:tool, name, definition} registration")
 
   @spec catalog?([map()]) :: boolean()
   def catalog?(tools) when is_list(tools), do: Enum.any?(tools, &(not is_nil(tool_ui(&1))))
@@ -407,11 +422,28 @@ defmodule AttestoMCP.Server.Apps do
   defp validate_optional_boolean(value) when is_boolean(value), do: :ok
   defp validate_optional_boolean(_value), do: {:error, :invalid_app_prefers_border}
 
-  defp put_tool_ui(tool_definition, app) do
+  defp linked_ui(app) do
+    %{"resourceUri" => app.uri, "visibility" => app[:visibility] || @visibilities}
+  end
+
+  # A standalone registration would ordinarily go straight to the registry.
+  # Don't silently collapse repeated keyword fields or allow a legacy atom
+  # key that the registry would serialize as a resource link.
+  defp validate_standalone_keys(original, tool) do
+    cond do
+      is_list(original) and length(original) != map_size(tool) -> {:error, :duplicate_tool_field}
+      match?(%{"ui/resourceUri": _}, tool_meta(tool)) -> {:error, :duplicate_tool_ui}
+      true -> :ok
+    end
+  end
+
+  defp tool_meta(tool), do: Map.get(tool, :_meta, Map.get(tool, "_meta", %{}))
+
+  defp put_tool_ui(tool_definition, ui) do
     conflicting_meta? =
       Map.has_key?(tool_definition, :_meta) and Map.has_key?(tool_definition, "_meta")
 
-    meta = Map.get(tool_definition, :_meta, Map.get(tool_definition, "_meta", %{}))
+    meta = tool_meta(tool_definition)
 
     cond do
       conflicting_meta? ->
@@ -425,11 +457,6 @@ defmodule AttestoMCP.Server.Apps do
         {:error, :duplicate_tool_ui}
 
       true ->
-        ui = %{
-          "resourceUri" => app.uri,
-          "visibility" => app[:visibility] || @visibilities
-        }
-
         tool_definition =
           tool_definition
           |> Map.delete("_meta")

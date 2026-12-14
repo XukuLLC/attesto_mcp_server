@@ -2127,6 +2127,29 @@ usual `host_callback_order: :call_args_first` requirement for non-empty argument
 lists. The callback receives no input or caller context. Hosts may prefetch
 and cache the template, so put user-specific data in the tool result.
 
+#### Sharing a supporting tool across views
+
+Use `API.app_only!/1` to add a supporting tool to the catalog once. Any view
+on the same server connection can call it, subject to the tool's own scopes
+and authorization callback. It needs no `resourceUri`.
+
+```elixir
+refresh =
+  API.app_only!({:tool, "refresh_inventory", %{
+    _meta: %{"com.example/category" => "inventory"},
+    required_scopes: ["inventory.read"],
+    handler: fn _, _ -> {:ok, "There are three items in stock."} end
+  }})
+
+:ok = API.register_all(server, [refresh])
+```
+
+The helper sets `_meta.ui.visibility` to `["app"]` and keeps other metadata.
+It raises `ArgumentError` for invalid or conflicting `_meta` values and existing
+`ui` or `ui/resourceUri` entries. An app-capable host receives the tool in
+`tools/list` and must omit it from the model's tool list. Clients without
+MCP Apps support cannot list or call it.
+
 The generic `_meta.ui`, `:capabilities`, `tool_presentation`, and
 `client_extension/2` APIs remain available for dynamic or experimental MCP App
 variants. Registered UI metadata still receives automatic per-client
