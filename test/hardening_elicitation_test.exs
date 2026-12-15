@@ -38,16 +38,20 @@ defmodule AttestoMCP.Server.HardeningElicitationTest do
       result =
         Server.request_client(server, session.id, "owner", nil, "elicitation/create", params, 100)
 
-      case unquote(expected) do
-        :sent ->
-          assert result == {:error, :timeout}
-          assert_received {:mcp_legacy_event, ^stream, _, %{"params" => ^params}}
-
-        error ->
-          assert result == error
-          refute_received {:mcp_legacy_event, ^stream, _, _}
-      end
+      assert_legacy_elicitation(unquote(expected), result, stream, params)
     end
+  end
+
+  # A sent request times out here because no client answers it; a refused one
+  # returns its error and puts nothing on the stream.
+  defp assert_legacy_elicitation(:sent, result, stream, params) do
+    assert result == {:error, :timeout}
+    assert_received {:mcp_legacy_event, ^stream, _, %{"params" => ^params}}
+  end
+
+  defp assert_legacy_elicitation(error, result, stream, _params) do
+    assert result == error
+    refute_received {:mcp_legacy_event, ^stream, _, _}
   end
 
   test "modern empty elicitation capability authorizes form only" do
