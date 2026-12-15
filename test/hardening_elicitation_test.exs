@@ -15,6 +15,60 @@ defmodule AttestoMCP.Server.HardeningElicitationTest do
     }
   }
 
+  @url %{"mode" => "url", "message" => "Continue", "url" => "https://example.test/continue"}
+
+  for {version, capability, params, expected} <- [
+        {"2025-06-18", %{}, @form, :sent},
+        {"2025-06-18", %{}, @url, {:error, :unsupported}},
+        {"2025-11-25", %{}, @form, :sent},
+        {"2025-11-25", %{}, @url, {:error, :missing_capability}},
+        {"2025-11-25", %{"form" => %{}}, @url, {:error, :missing_capability}},
+        {"2025-11-25", %{"url" => %{}}, @form, {:error, :missing_capability}},
+        {"2025-11-25", %{"form" => %{}, "url" => %{}}, @form, :sent},
+        {"2025-11-25", %{"form" => %{}, "url" => %{}}, @url, :sent}
+      ] do
+    test "legacy #{version} elicitation #{inspect(Map.keys(capability))} requests #{params["mode"] || "form"}" do
+      server = start_supervised!({Server, []})
+
+      {session, stream} =
+        legacy_session(server, unquote(version), unquote(Macro.escape(capability)))
+
+      params = unquote(Macro.escape(params))
+
+      result =
+        Server.request_client(server, session.id, "owner", nil, "elicitation/create", params, 100)
+
+      case unquote(expected) do
+        :sent ->
+          assert result == {:error, :timeout}
+          assert_received {:mcp_legacy_event, ^stream, _, %{"params" => ^params}}
+
+        error ->
+          assert result == error
+          refute_received {:mcp_legacy_event, ^stream, _, _}
+      end
+    end
+  end
+
+  test "modern empty elicitation capability authorizes form only" do
+    capabilities = %{"elicitation" => %{}}
+    form = %{"form" => %{"method" => "elicitation/create", "params" => @form}}
+    url = %{"url" => %{"method" => "elicitation/create", "params" => @url}}
+
+    assert {:ok, ^form} = Retry.require_capabilities(capabilities, form)
+
+    assert {:error,
+            %Server.Error{
+              code: -32021,
+              data: %{"requiredCapabilities" => %{"elicitation" => %{}}}
+            }} =
+             Retry.require_capabilities(capabilities, url)
+
+    both = %{"elicitation" => %{"form" => %{}, "url" => %{}}}
+    requests = Map.merge(form, url)
+    assert {:ok, ^requests} = Retry.require_capabilities(both, requests)
+  end
+
   test "accepted forms share schema validation on both legacy revisions and modern retries" do
     server = start_supervised!({Server, []})
 
@@ -135,7 +189,7 @@ defmodule AttestoMCP.Server.HardeningElicitationTest do
 
   test "both outbound paths reject unsafe URLs and allow only explicit loopback HTTP" do
     server = start_supervised!({Server, []})
-    {session, _stream} = legacy_session(server, "2025-11-25")
+    {session, _stream} = legacy_session(server, "2025-11-25", %{"url" => %{}})
 
     bad_urls = [
       "javascript:alert(1)",
@@ -197,7 +251,7 @@ defmodule AttestoMCP.Server.HardeningElicitationTest do
 
   test "valid URL requests reach clients on both paths, including the development opt-in" do
     server = start_supervised!({Server, elicitation_allow_loopback_http: true})
-    {session, stream} = legacy_session(server, "2025-11-25")
+    {session, stream} = legacy_session(server, "2025-11-25", %{"url" => %{}})
 
     for url <- ["https://example.test/approve", "http://127.0.0.1:8080/approve"] do
       params = %{"mode" => "url", "message" => "Approve", "url" => url}
@@ -342,11 +396,13 @@ defmodule AttestoMCP.Server.HardeningElicitationTest do
     assert_receive {:handler, %{"form" => _}}
   end
 
-  defp legacy_session(server, version) do
+  defp legacy_session(server, version, elicitation \\ %{}) do
     {:ok, session} = Server.new_session(server, "owner")
 
     :ok =
-      Server.negotiate_session(server, session.id, "owner", nil, version, %{"elicitation" => %{}})
+      Server.negotiate_session(server, session.id, "owner", nil, version, %{
+        "elicitation" => elicitation
+      })
 
     :ok = Server.mark_initialized(server, session.id)
     {:ok, stream} = Server.open_legacy_stream(server, session.id, "owner", nil, self())

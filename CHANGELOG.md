@@ -24,6 +24,13 @@
   Omit `:scope_hierarchy` to use the default scope matching. Insufficient-scope
   challenges continue to list the operation's required scopes.
 
+- Before, a handler could send form or URL elicitation whenever the client
+  advertised the broad elicitation capability on MCP 2025-11-25 or 2026-07-28.
+  After, requesting a mode the client did not declare returns the existing
+  missing-capability error without sending that elicitation. A request with no
+  mode defaults to form, and an empty elicitation capability authorizes form
+  only.
+
 ### Changed
 
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
@@ -31,6 +38,13 @@
   store when the operating system's store held a certificate OTP cannot decode
   as a plain certificate, as the macOS System keychain can; 1.12.1 leaves such
   certificates out of the trust anchors.
+
+### Fixed
+
+- Enforce the client's negotiated elicitation modes on legacy streams and
+  modern multi-round-trip requests. See Elicitation Capabilities in
+  [MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation#capabilities)
+  and [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation#capabilities).
 
 ## [3.18.0] - 2026-12-14
 

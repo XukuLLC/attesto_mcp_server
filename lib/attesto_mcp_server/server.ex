@@ -1366,7 +1366,7 @@ defmodule AttestoMCP.Server do
          true <- is_map(client_capability),
          {:ok, params} <- canonical_client_request(params, state.opts),
          :ok <- validate_client_request_revision(session.version, method, params),
-         true <- supports_client_request?(method, params, client_capability),
+         true <- supports_client_request?(method, params, client_capability, session.version),
          :ok <- validate_client_request(method, params, session.version, state.opts),
          {:ok, _stream_ref, stream, state} <-
            select_newest_live_legacy_stream(
@@ -4528,10 +4528,17 @@ defmodule AttestoMCP.Server do
     end
   end
 
-  defp supports_client_request?("sampling/createMessage", params, capability),
+  defp supports_client_request?("sampling/createMessage", params, capability, _version),
     do: Sampling.tools_available?(params, capability)
 
-  defp supports_client_request?(_method, _params, _capability), do: true
+  defp supports_client_request?("elicitation/create", _params, _capability, @legacy_2025_06_18),
+    do: true
+
+  defp supports_client_request?("elicitation/create", params, capability, _version)
+       when is_map(params),
+       do: Elicitation.mode_available?(params, capability)
+
+  defp supports_client_request?(_method, _params, _capability, _version), do: true
 
   defp validate_client_request("elicitation/create", params, _version, opts) do
     if Elicitation.valid_request?(params, opts),

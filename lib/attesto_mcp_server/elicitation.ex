@@ -3,6 +3,11 @@ defmodule AttestoMCP.Server.Elicitation do
 
   alias AttestoMCP.Server.{Output, Schema}
 
+  def mode_available?(params, capability) do
+    mode = params["mode"] || "form"
+    is_map(capability[mode]) or (mode == "form" and map_size(capability) == 0)
+  end
+
   def valid_request?(params, opts) when is_map(params) do
     budget = budget(opts)
     message = params["message"]
