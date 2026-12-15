@@ -72,21 +72,21 @@ defmodule AttestoMCP.Server.ScopePolicy do
   def normalize_scopes(_scopes), do: :error
 
   @doc false
-  def scope_sets_grant?(scope_sets, granted)
+  def scope_sets_grant?(scope_sets, granted, hierarchy)
       when is_list(scope_sets) and scope_sets != [] and is_list(granted),
-      do: Enum.any?(scope_sets, &scopes_grant?(&1, granted))
+      do: Enum.any?(scope_sets, &scopes_grant?(&1, granted, hierarchy))
 
-  def scope_sets_grant?(_scope_sets, _granted), do: false
+  def scope_sets_grant?(_scope_sets, _granted, _hierarchy), do: false
 
   @doc false
-  def scopes_grant?([], _granted), do: true
+  def scopes_grant?([], _granted, _hierarchy), do: true
 
-  def scopes_grant?(required, granted) when is_list(required) and is_list(granted) do
-    catalog = Attesto.Scope.new_catalog(required)
+  def scopes_grant?(required, granted, hierarchy) when is_list(required) and is_list(granted) do
+    catalog = Attesto.Scope.new_catalog(required, hierarchy: hierarchy)
     Attesto.Scope.grants_all?(catalog, granted, required)
   rescue
     _ -> false
   end
 
-  def scopes_grant?(_required, _granted), do: false
+  def scopes_grant?(_required, _granted, _hierarchy), do: false
 end

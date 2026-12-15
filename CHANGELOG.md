@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- The test-only Postgrex requirement, the consumer example and the installer
+  fixture now require `>= 0.23.1 and < 1.0.0` (was `>= 0.22.4`), and the lock
+  moves to 0.23.1. Postgrex 0.23.0, which added
+  SCRAM-SHA-256-PLUS, accepted `AuthenticationOk` from a server that had started
+  that exchange and never sent its final message, so `channel_binding: :require`
+  did not hold the server to proving it knew the password (CVE-2026-151446).
+  Hex has retired 0.23.0. The published package does not depend on Postgrex; an
+  application that uses the Ecto session store picks its own driver version
+  and should leave 0.23.0.
+
+### Behavior change
+
+- Before, the server could reject an operation or suppress a notification when
+  a token granted a broader scope configured in `auth: [scope_hierarchy: ...]`.
+  After, method checks, definition checks, legacy streams, and modern
+  subscriptions honor those scope implications, as required by MCP 2026-07-28
+  Authorization, [Step-Up Authorization Flow](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#step-up-authorization-flow).
+  Omit `:scope_hierarchy` to use the default scope matching. Insufficient-scope
+  challenges continue to list the operation's required scopes.
+
+- Before, a handler could send form or URL elicitation whenever the client
+  advertised the broad elicitation capability on MCP 2025-11-25 or 2026-07-28.
+  After, requesting a mode the client did not declare returns the existing
+  missing-capability error without sending that elicitation. A request with no
+  mode defaults to form, and an empty elicitation capability authorizes form
+  only.
+
+### Changed
+
+- Stream reauthorization reads the verified access token scope
+  claim through `Attesto.ResourceContext.scopes/1` (RFC 9068 §2.2.3), so it
+  follows the core library’s parsing. Behavior is unchanged on attesto 2.39.x.
+
+- Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
+  raised a `MatchError` on every HTTPS connection that used the default trust
+  store when the operating system's store held a certificate OTP cannot decode
+  as a plain certificate, as the macOS System keychain can; 1.12.1 leaves such
+  certificates out of the trust anchors.
+
+### Fixed
+
+- Enforce the client's negotiated elicitation modes on legacy streams and
+  modern multi-round-trip requests. See Elicitation Capabilities in
+  [MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation#capabilities)
+  and [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation#capabilities).
+
 ## [3.18.0] - 2026-12-14
 
 MCP Apps can now load HTML after startup. This release also raises the

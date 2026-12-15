@@ -270,7 +270,9 @@ defmodule AttestoMCP.Server.P10P13RegressionTest do
       modern(%{
         "name" => "url-input",
         "arguments" => %{},
-        "_meta" => %{"io.modelcontextprotocol/clientCapabilities" => %{"elicitation" => %{}}}
+        "_meta" => %{
+          "io.modelcontextprotocol/clientCapabilities" => %{"elicitation" => %{"url" => %{}}}
+        }
       })
 
     assert {1,

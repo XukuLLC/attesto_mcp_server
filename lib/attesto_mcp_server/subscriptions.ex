@@ -27,11 +27,29 @@ defmodule AttestoMCP.Server.Subscriptions do
     do: open(pid, principal, tenant, id, filter, sink, tag, authorize, [])
 
   @doc false
-  def open(pid, principal, tenant, id, filter, sink, tag, authorize, scopes),
+  def open(
+        pid,
+        principal,
+        tenant,
+        id,
+        filter,
+        sink,
+        tag,
+        authorize,
+        scopes,
+        scope_hierarchy \\ %{}
+      )
+
+  def open(pid, principal, tenant, id, filter, sink, tag, authorize, scopes, scope_hierarchy)
+      when scope_hierarchy == %{},
+      do:
+        GenServer.call(pid, {:open, id, principal, tenant, filter, sink, tag, authorize, scopes})
+
+  def open(pid, principal, tenant, id, filter, sink, tag, authorize, scopes, scope_hierarchy),
     do:
       GenServer.call(
         pid,
-        {:open, id, principal, tenant, filter, sink, tag, authorize, scopes}
+        {:open, id, principal, tenant, filter, sink, tag, authorize, scopes, scope_hierarchy}
       )
 
   @doc "Publishes a filtered notification with authorization rechecks."
@@ -81,7 +99,20 @@ defmodule AttestoMCP.Server.Subscriptions do
 
   @impl true
   def handle_call(
-        {:open, requested_id, principal, tenant, filter, sink, tag, authorize, scopes},
+        {:open, id, principal, tenant, filter, sink, tag, authorize, scopes},
+        from,
+        state
+      ),
+      do:
+        handle_call(
+          {:open, id, principal, tenant, filter, sink, tag, authorize, scopes, %{}},
+          from,
+          state
+        )
+
+  def handle_call(
+        {:open, requested_id, principal, tenant, filter, sink, tag, authorize, scopes,
+         scope_hierarchy},
         _from,
         state
       ) do
@@ -100,6 +131,7 @@ defmodule AttestoMCP.Server.Subscriptions do
         tag: tag,
         authorize: authorize,
         scopes: scopes,
+        scope_hierarchy: scope_hierarchy,
         monitor: monitor,
         queue_size: 0,
         overflowed: false
@@ -337,6 +369,7 @@ defmodule AttestoMCP.Server.Subscriptions do
     current_authorizer = Keyword.get(opts, :authorize)
     required_scopes = List.wrap(opts[:required_scopes])
     required_scope_sets = notification_scope_sets(opts, required_scopes)
+    hierarchy = Map.get(subscription, :scope_hierarchy, %{})
 
     owner = %{
       principal: subscription.principal,
@@ -351,7 +384,7 @@ defmodule AttestoMCP.Server.Subscriptions do
     # subscription cannot satisfy fails closed before any host code runs.
     deliverable =
       matches?(subscription.filter, event) and
-        ScopePolicy.scope_sets_grant?(required_scope_sets, subscription.scopes)
+        ScopePolicy.scope_sets_grant?(required_scope_sets, subscription.scopes, hierarchy)
 
     owner_allowed = not deliverable or authorized?(subscription.authorize, owner)
     allowed = deliverable and owner_allowed and authorized?(current_authorizer, owner)

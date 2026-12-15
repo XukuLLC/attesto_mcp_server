@@ -1,7 +1,16 @@
 defmodule AttestoMCP.Server.Retry do
   @moduledoc false
 
-  alias AttestoMCP.Server.{Error, Output, Protocol, RequestState, Sampling, Schema, Telemetry}
+  alias AttestoMCP.Server.{
+    Elicitation,
+    Error,
+    Output,
+    Protocol,
+    RequestState,
+    Sampling,
+    Schema,
+    Telemetry
+  }
 
   @modern Protocol.modern()
 
@@ -173,7 +182,11 @@ defmodule AttestoMCP.Server.Retry do
         capability = Map.get(capabilities, input_capability(method))
 
         is_map(capability) and
-          (method != "sampling/createMessage" or Sampling.tools_available?(params, capability))
+          case method do
+            "sampling/createMessage" -> Sampling.tools_available?(params, capability)
+            "elicitation/create" -> Elicitation.mode_available?(params, capability)
+            _ -> true
+          end
       end)
 
     if missing == [] do

@@ -718,12 +718,14 @@ defmodule AttestoMCP.Server do
         tenant,
         sink,
         authorize \\ nil,
-        scopes \\ []
+        scopes \\ [],
+        scope_hierarchy \\ %{}
       ),
       do:
         GenServer.call(
           server,
-          {:open_legacy_stream, session_id, principal, tenant, sink, authorize, scopes}
+          {:open_legacy_stream, session_id, principal, tenant, sink, authorize, scopes,
+           scope_hierarchy}
         )
 
   def close_legacy_stream(server, stream_ref),
@@ -1115,6 +1117,19 @@ defmodule AttestoMCP.Server do
 
   def handle_call(
         {:open_legacy_stream, session_id, principal, tenant, sink, authorize, scopes},
+        from,
+        state
+      ),
+      do:
+        handle_call(
+          {:open_legacy_stream, session_id, principal, tenant, sink, authorize, scopes, %{}},
+          from,
+          state
+        )
+
+  def handle_call(
+        {:open_legacy_stream, session_id, principal, tenant, sink, authorize, scopes,
+         scope_hierarchy},
         _from,
         state
       ) do
@@ -1145,6 +1160,7 @@ defmodule AttestoMCP.Server do
             sink: sink,
             authorize: authorize,
             scopes: scopes,
+            scope_hierarchy: scope_hierarchy,
             monitor: monitor,
             opened_sequence: System.unique_integer([:monotonic, :positive]),
             event_id: 0,
@@ -1350,7 +1366,7 @@ defmodule AttestoMCP.Server do
          true <- is_map(client_capability),
          {:ok, params} <- canonical_client_request(params, state.opts),
          :ok <- validate_client_request_revision(session.version, method, params),
-         true <- supports_client_request?(method, params, client_capability),
+         true <- supports_client_request?(method, params, client_capability, session.version),
          :ok <- validate_client_request(method, params, session.version, state.opts),
          {:ok, _stream_ref, stream, state} <-
            select_newest_live_legacy_stream(
@@ -3928,7 +3944,9 @@ defmodule AttestoMCP.Server do
 
   defp legacy_authorization_status(stream, event, required_scope_sets, notification_authorizer)
        when is_map(stream) do
-    if ScopePolicy.scope_sets_grant?(required_scope_sets, stream[:scopes] || []) do
+    hierarchy = Map.get(stream, :scope_hierarchy, %{})
+
+    if ScopePolicy.scope_sets_grant?(required_scope_sets, stream[:scopes] || [], hierarchy) do
       required_scopes = List.first(required_scope_sets) || []
 
       context = %{
@@ -4510,10 +4528,17 @@ defmodule AttestoMCP.Server do
     end
   end
 
-  defp supports_client_request?("sampling/createMessage", params, capability),
+  defp supports_client_request?("sampling/createMessage", params, capability, _version),
     do: Sampling.tools_available?(params, capability)
 
-  defp supports_client_request?(_method, _params, _capability), do: true
+  defp supports_client_request?("elicitation/create", _params, _capability, @legacy_2025_06_18),
+    do: true
+
+  defp supports_client_request?("elicitation/create", params, capability, _version)
+       when is_map(params),
+       do: Elicitation.mode_available?(params, capability)
+
+  defp supports_client_request?(_method, _params, _capability, _version), do: true
 
   defp validate_client_request("elicitation/create", params, _version, opts) do
     if Elicitation.valid_request?(params, opts),
@@ -5049,8 +5074,9 @@ defmodule AttestoMCP.Server do
       end
 
     granted = Map.get(context, :scopes, Map.get(context, "scopes", [])) || []
+    hierarchy = Map.get(context, :scope_hierarchy, %{})
 
-    if not ScopePolicy.scopes_grant?(required, granted) do
+    if not ScopePolicy.scopes_grant?(required, granted, hierarchy) do
       {:error, Error.insufficient_scope(required)}
     else
       :ok
@@ -6492,7 +6518,8 @@ defmodule AttestoMCP.Server do
              context[:subscription_sink] || self(),
              context[:subscription_ref],
              context[:subscription_authorize],
-             Map.get(context, :scopes, Map.get(context, "scopes", [])) || []
+             Map.get(context, :scopes, Map.get(context, "scopes", [])) || [],
+             Map.get(context, :scope_hierarchy, %{})
            ) do
         {:ok, id} ->
           modern_result(
@@ -6526,8 +6553,9 @@ defmodule AttestoMCP.Server do
 
   defp visible?(definition, context) do
     scopes = Map.get(context, :scopes, Map.get(context, "scopes", [])) || []
+    hierarchy = Map.get(context, :scope_hierarchy, %{})
 
-    ScopePolicy.scope_sets_grant?(Registry.scope_sets(definition), scopes) and
+    ScopePolicy.scope_sets_grant?(Registry.scope_sets(definition), scopes, hierarchy) and
       authorize_callback(definition[:authorize], context)
   end
 

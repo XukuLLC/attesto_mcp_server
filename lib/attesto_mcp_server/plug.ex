@@ -34,6 +34,11 @@ defmodule AttestoMCP.Server.Plug do
   not replace the boundary's canonical assign keys, and failures fail the
   request closed.
 
+  Set `:scope_hierarchy` in `:auth` to a map of broader scope tokens to lists
+  of narrower tokens, such as `%{"mcp:admin" => ["mcp:tools:read"]}`. Implication
+  is transitive for method checks, definition checks, and notification delivery.
+  Insufficient-scope challenges list the operation's required scopes.
+
   Set `:allowed_origins` in `:auth` to accept additional browser origins.
   Each entry is a serialized HTTP(S) origin with an optional port. Static
   entries are validated at initialization, and resolver entries at resolution.
@@ -1123,6 +1128,7 @@ defmodule AttestoMCP.Server.Plug do
            |> Map.put(:session_id, session_id)
            |> Map.put(:scope_map, dispatch_scope_map(state, request))
            |> Map.put(:default_scopes, state.opts[:default_scopes])
+           |> put_scope_hierarchy(state.auth_opts)
            |> Map.put(:http_scope_policy_resolved, true)
            |> Map.put(
              :definition_scope_policy,
@@ -1202,6 +1208,13 @@ defmodule AttestoMCP.Server.Plug do
     if ScopePolicy.definition_mode?(scope_policy_for(request, state)),
       do: [],
       else: required_scopes_for(request, state.scope_opts)
+  end
+
+  defp put_scope_hierarchy(context, auth_opts) do
+    case Keyword.fetch(auth_opts, :scope_hierarchy) do
+      {:ok, hierarchy} -> Map.put(context, :scope_hierarchy, hierarchy)
+      :error -> context
+    end
   end
 
   defp dispatch_scope_map(state, request) do
@@ -2511,7 +2524,8 @@ defmodule AttestoMCP.Server.Plug do
            tenant(conn),
            self(),
            legacy_stream_authorizer(conn, state),
-           conn.assigns[:attesto_mcp_scopes] || []
+           conn.assigns[:attesto_mcp_scopes] || [],
+           Keyword.get(state.auth_opts, :scope_hierarchy, %{})
          ) do
       {:ok, stream_ref} ->
         Telemetry.execute([:stream, :open], %{count: 1}, %{transport: :http, method: "legacy"})
@@ -3963,14 +3977,20 @@ defmodule AttestoMCP.Server.Plug do
          initial_actor when not is_nil(initial_actor) <- token_actor(claims),
          ^initial_actor <- token_actor(current_claims),
          current_tenant <- current_claims["tenant"],
-         current_scopes when is_list(current_scopes) <- token_scopes(current_claims),
+         current_scopes when is_list(current_scopes) <-
+           Attesto.ResourceContext.scopes(current_claims),
          {:ok, principal} <- reauthorize_principal(state.auth_opts, current_claims, sender),
          {:ok, binding} <- resolve_binding(principal, state),
          true <-
            delivery_binding(binding, current_claims, current_tenant, owner) ==
              owner_value(owner, :principal),
          true <- current_tenant == owner_value(owner, :tenant),
-         true <- ScopePolicy.scope_sets_grant?(required_scope_sets, current_scopes) do
+         true <-
+           ScopePolicy.scope_sets_grant?(
+             required_scope_sets,
+             current_scopes,
+             Keyword.get(state.auth_opts, :scope_hierarchy, %{})
+           ) do
       true
     else
       _ -> false
@@ -4131,11 +4151,6 @@ defmodule AttestoMCP.Server.Plug do
         nil
     end
   end
-
-  defp token_scopes(%{"scope" => value}) when is_binary(value),
-    do: Attesto.Scope.parse(value, whitespace: :ascii_whitespace)
-
-  defp token_scopes(_), do: []
 
   defp principal(conn) do
     conn.assigns[:attesto_mcp_principal] ||

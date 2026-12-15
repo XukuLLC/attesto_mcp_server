@@ -19,7 +19,7 @@ resolved for your build.
 | ecto | `>= 3.14.3 and < 4.0.0` | Apache-2.0 | optional direct |
 | db_connection | `>= 2.10.3` | Apache-2.0 | optional direct |
 | igniter | `>= 0.6.0 and < 0.8.1 or >= 0.8.4 and < 1.0.0` | MIT | optional installer |
-| mint | `>= 1.12.0 and < 2.0.0` | Apache-2.0 | optional direct |
+| mint | `>= 1.12.1 and < 2.0.0` | Apache-2.0 | optional direct |
 
 ## Historical production dependency inventory (2.3.0 evidence)
 
