@@ -3977,7 +3977,8 @@ defmodule AttestoMCP.Server.Plug do
          initial_actor when not is_nil(initial_actor) <- token_actor(claims),
          ^initial_actor <- token_actor(current_claims),
          current_tenant <- current_claims["tenant"],
-         current_scopes when is_list(current_scopes) <- token_scopes(current_claims),
+         current_scopes when is_list(current_scopes) <-
+           Attesto.ResourceContext.scopes(current_claims),
          {:ok, principal} <- reauthorize_principal(state.auth_opts, current_claims, sender),
          {:ok, binding} <- resolve_binding(principal, state),
          true <-
@@ -4150,11 +4151,6 @@ defmodule AttestoMCP.Server.Plug do
         nil
     end
   end
-
-  defp token_scopes(%{"scope" => value}) when is_binary(value),
-    do: Attesto.Scope.parse(value, whitespace: :ascii_whitespace)
-
-  defp token_scopes(_), do: []
 
   defp principal(conn) do
     conn.assigns[:attesto_mcp_principal] ||

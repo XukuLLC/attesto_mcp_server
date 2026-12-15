@@ -494,6 +494,45 @@ defmodule AttestoMCP.Server.PlugSubscriptionTest do
     end
   end
 
+  test "reads verified subscription delivery scopes through ResourceContext" do
+    server = start_supervised!({Server, []})
+    config = AttestoMCP.Test.Factory.config()
+    scope = AttestoMCP.Scopes.tools_read()
+    token = AttestoMCP.Test.Factory.access_token(config, scopes: [scope])
+    {:ok, claims} = Attesto.Token.peek_signed_claims(config, token)
+    claims = Map.put(claims, "scope", "  #{scope}  a ")
+    pem = Attesto.Keystore.Static.signing_pem()
+
+    token =
+      Attesto.JWS.sign_compact(
+        pem,
+        %{"alg" => Attesto.Token.signing_alg(), "kid" => Attesto.Key.kid(pem), "typ" => "at+jwt"},
+        claims
+      )
+
+    plug =
+      Server.Plug.init(server: server, path: "/mcp", auth: [config: config, resource: @resource])
+
+    id = 997
+    pid = start_stream(self(), plug, token, id, %{"toolsListChanged" => true})
+    assert :ok = await_subscriptions(server, 1)
+    assert :ok = Server.publish(server, %{"type" => "toolsListChanged"})
+    Server.close_subscription(server, id, pid)
+    assert_receive {:subscription_done, ^id, conn}, 2_000
+
+    delivered? =
+      Enum.any?(stream_messages(conn), &(&1["method"] == "notifications/tools/list_changed"))
+
+    assert delivered? == scope in Attesto.ResourceContext.scopes(claims)
+
+    # The locked core and the old private parser return the same values.
+    assert {:ok, {Server.Plug, [imports: imports]}} =
+             :beam_lib.chunks(:code.which(Server.Plug), [:imports])
+
+    assert {Attesto.ResourceContext, :scopes, 1} in imports
+    refute {Attesto.Scope, :parse, 2} in imports
+  end
+
   test "mTLS subscription delivery retains the verified certificate binding" do
     {:ok, server} = Server.start_link([])
     config = AttestoMCP.Test.Factory.config()
