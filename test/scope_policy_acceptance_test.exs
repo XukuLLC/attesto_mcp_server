@@ -102,6 +102,68 @@ defmodule AttestoMCP.Server.ScopePolicyAcceptanceTest do
     %{server: server, config: config}
   end
 
+  test "a mount hierarchy grants method scopes and preserves the challenged requirements", %{
+    server: server,
+    config: config
+  } do
+    method_scopes = [@documents, @reports]
+
+    plug =
+      Server.Plug.init(
+        server: server,
+        auth: [
+          config: config,
+          resource: @resource,
+          scope_hierarchy: %{
+            "workspace.admin" => ["workspace.read"],
+            "workspace.read" => method_scopes
+          }
+        ],
+        scope_map: %{"tools/list" => method_scopes}
+      )
+
+    partial = http_call(plug, token(config, [@documents]), @modern, "tools/list", %{})
+    assert partial.status == 403
+    assert [challenge] = get_resp_header(partial, "www-authenticate")
+    assert challenge =~ ~s(error="insufficient_scope")
+    assert challenge =~ ~s(scope="documents.read reports.read")
+
+    assert get_in(Jason.decode!(partial.resp_body), ["error", "data", "required_scopes"]) ==
+             method_scopes
+
+    broader = http_call(plug, token(config, ["workspace.admin"]), @modern, "tools/list", %{})
+    assert broader.status == 200
+    assert %{"result" => %{"tools" => _}} = Jason.decode!(broader.resp_body)
+  end
+
+  test "a mount hierarchy grants definition visibility and selected tool calls", %{
+    server: server,
+    config: config
+  } do
+    auth = [config: config, resource: @resource]
+
+    plug =
+      Server.Plug.init(
+        server: server,
+        auth: Keyword.put(auth, :scope_hierarchy, %{"workspace.read" => [@documents]}),
+        scope_policy: @policy
+      )
+
+    plain = Server.Plug.init(server: server, auth: auth, scope_policy: @policy)
+    broader = token(config, ["workspace.read"])
+
+    assert names(http_call(plain, broader, @modern, "tools/list", %{}), "tools") == []
+    assert names(http_call(plug, broader, @modern, "tools/list", %{}), "tools") == ["documents"]
+
+    response = http_call(plug, broader, @modern, "tools/call", %{"name" => "documents"})
+    assert response.status == 200
+
+    assert %{"result" => %{"content" => [%{"text" => "documents"}]}} =
+             Jason.decode!(response.resp_body)
+
+    assert_receive {:scope_policy_handler, :documents}
+  end
+
   test "modern catalogs and selected calls/read use definition scopes", %{
     server: server,
     config: config
@@ -1239,6 +1301,56 @@ defmodule AttestoMCP.Server.ScopePolicyAcceptanceTest do
                scope_policy: %{"tools/call" => :selected_definition}
              )
            )
+  end
+
+  test "modern resource subscriptions deliver with a scope implied by the mount hierarchy", %{
+    server: server,
+    config: config
+  } do
+    plug =
+      Server.Plug.init(
+        server: server,
+        auth: [
+          config: config,
+          resource: @resource,
+          scope_hierarchy: %{"workspace.read" => [@documents]}
+        ]
+      )
+
+    broader = token(config, [AttestoMCP.Scopes.resources_read(), "workspace.read"])
+    pid = start_modern_stream(self(), plug, broader, 210, ["urn:documents"])
+    assert :ok = await_subscriptions(server, 1)
+
+    assert :ok = Server.publish(server, %{"type" => "resourceUpdated", "uri" => "urn:documents"})
+    assert :ok = Server.close_subscription(server, 210, pid)
+    assert_receive {:modern_stream_done, 210, response}, 2_000
+    assert "notifications/resources/updated" in stream_methods(response)
+  end
+
+  test "legacy resource streams deliver with a scope implied by the mount hierarchy", %{
+    server: server,
+    config: config
+  } do
+    plug =
+      Server.Plug.init(
+        server: server,
+        auth: [
+          config: config,
+          resource: @resource,
+          scope_hierarchy: %{"workspace.read" => [@documents]}
+        ]
+      )
+
+    broader = token(config, [AttestoMCP.Scopes.resources_read(), "workspace.read"])
+    session = initialize_legacy_session(plug, broader, @legacy)
+    assert :ok = legacy_subscribe(plug, broader, session, "urn:documents")
+    _pid = start_legacy_stream(self(), plug, broader, session, 211)
+    assert :ok = await_legacy_streams(server, 1)
+
+    assert :ok = Server.publish(server, %{"type" => "resourceUpdated", "uri" => "urn:documents"})
+    assert :ok = Server.delete_session(server, session)
+    assert_receive {:legacy_stream_done, 211, response}, 2_000
+    assert response.resp_body =~ "notifications/resources/updated"
   end
 
   test "modern resource subscription delivery requires generic and definition scopes" do

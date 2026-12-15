@@ -14,6 +14,16 @@
   application that uses the Ecto session store picks its own driver version
   and should leave 0.23.0.
 
+### Behavior change
+
+- Before, the server could reject an operation or suppress a notification when
+  a token granted a broader scope configured in `auth: [scope_hierarchy: ...]`.
+  After, method checks, definition checks, legacy streams, and modern
+  subscriptions honor those scope implications, as required by MCP 2026-07-28
+  Authorization, [Step-Up Authorization Flow](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#step-up-authorization-flow).
+  Omit `:scope_hierarchy` to use the default scope matching. Insufficient-scope
+  challenges continue to list the operation's required scopes.
+
 ### Changed
 
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
