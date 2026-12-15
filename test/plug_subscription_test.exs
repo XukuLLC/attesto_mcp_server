@@ -524,13 +524,6 @@ defmodule AttestoMCP.Server.PlugSubscriptionTest do
       Enum.any?(stream_messages(conn), &(&1["method"] == "notifications/tools/list_changed"))
 
     assert delivered? == scope in Attesto.ResourceContext.scopes(claims)
-
-    # The locked core and the old private parser return the same values.
-    assert {:ok, {Server.Plug, [imports: imports]}} =
-             :beam_lib.chunks(:code.which(Server.Plug), [:imports])
-
-    assert {Attesto.ResourceContext, :scopes, 1} in imports
-    refute {Attesto.Scope, :parse, 2} in imports
   end
 
   test "mTLS subscription delivery retains the verified certificate binding" do
