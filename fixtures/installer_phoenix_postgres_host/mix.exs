@@ -21,7 +21,7 @@ defmodule InstallerHost.MixProject do
       {:igniter, "== 0.6.0", override: true},
       {:phoenix, "~> 1.7.0"},
       {:ecto_sql, "~> 3.10"},
-      {:postgrex, ">= 0.22.4 and < 1.0.0"}
+      {:postgrex, ">= 0.23.1 and < 1.0.0"}
     ]
   end
 end

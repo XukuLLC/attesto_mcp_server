@@ -11,7 +11,7 @@ defmodule AttestoMCP.ExternalConsumer.MixProject do
     base = [{:attesto_mcp_server, path: "../.."}]
 
     if System.get_env("ATTESTO_MCP_CONSUMER_ECTO") == "1" do
-      base ++ [{:ecto_sql, "~> 3.10"}, {:postgrex, ">= 0.22.4 and < 1.0.0"}]
+      base ++ [{:ecto_sql, "~> 3.10"}, {:postgrex, ">= 0.23.1 and < 1.0.0"}]
     else
       base
     end

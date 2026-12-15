@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- The test-only Postgrex requirement, the consumer example and the installer
+  fixture now require `>= 0.23.1 and < 1.0.0` (was `>= 0.22.4`), and the lock
+  moves to 0.23.1. Postgrex 0.23.0, which added
+  SCRAM-SHA-256-PLUS, accepted `AuthenticationOk` from a server that had started
+  that exchange and never sent its final message, so `channel_binding: :require`
+  did not hold the server to proving it knew the password (CVE-2026-151446).
+  Hex has retired 0.23.0. The published package does not depend on Postgrex; an
+  application that uses the Ecto session store picks its own driver version
+  and should leave 0.23.0.
+
+### Changed
+
+- Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
+  raised a `MatchError` on every HTTPS connection that used the default trust
+  store when the operating system's store held a certificate OTP cannot decode
+  as a plain certificate, as the macOS System keychain can; 1.12.1 leaves such
+  certificates out of the trust anchors.
+
 ## [3.18.0] - 2026-12-14
 
 MCP Apps can now load HTML after startup. This release also raises the
