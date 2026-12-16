@@ -15,7 +15,7 @@ defmodule AttestoMCP.Server.Schema do
   resolutions.
   """
 
-  alias AttestoMCP.Server.Schema.RefBudget
+  alias AttestoMCP.Server.Schema.{RefBudget, ValidationMessage}
 
   @max_depth 32
   @max_nodes 500
@@ -81,12 +81,24 @@ defmodule AttestoMCP.Server.Schema do
 
   @doc "Validates the original JSON instance without casting or inserting defaults."
   @spec validate(term(), term(), keyword()) :: :ok | {:error, term()}
-  def validate(value, schema, opts \\ [])
-  def validate(value, nil, opts), do: json_value(value, opts)
-  def validate(value, true, opts), do: json_value(value, opts)
-  def validate(_value, false, _opts), do: {:error, :schema_false}
+  def validate(value, schema, opts \\ []),
+    do: validate_instance(value, schema, opts, &validation_reason/1)
 
-  def validate(value, schema, opts) when is_map(schema) do
+  @doc false
+  def validate_with_error_message(value, schema, opts) do
+    case validate_instance(value, schema, opts, &ValidationMessage.format/1) do
+      :ok -> :ok
+      {:error, message} when is_binary(message) -> {:error, message}
+      {:error, _reason} -> {:error, ValidationMessage.fallback()}
+    end
+  end
+
+  defp validate_instance(value, schema, opts, _format_error) when schema in [nil, true],
+    do: json_value(value, opts)
+
+  defp validate_instance(_value, false, _opts, _format_error), do: {:error, :schema_false}
+
+  defp validate_instance(value, schema, opts, format_error) when is_map(schema) do
     with :ok <- json_value(value, opts),
          {:ok, root} <- build_schema(schema, opts) do
       run_bounded(fn ->
@@ -95,7 +107,7 @@ defmodule AttestoMCP.Server.Schema do
         try do
           case JSV.validate(normalize_numbers(value), root, cast: false, cast_formats: false) do
             {:ok, _original} -> :ok
-            {:error, error} -> {:error, validation_reason(error)}
+            {:error, error} -> {:error, format_error.(error)}
           end
         catch
           :throw, {RefBudget, :ref_resolution_limit} -> {:error, :ref_resolution_limit}
@@ -104,7 +116,7 @@ defmodule AttestoMCP.Server.Schema do
     end
   end
 
-  def validate(_, _, _), do: {:error, :invalid_schema}
+  defp validate_instance(_, _, _, _), do: {:error, :invalid_schema}
 
   @doc """
   Applies bounded, direct JSON Schema property defaults and validates the result.

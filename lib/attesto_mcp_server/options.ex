@@ -48,6 +48,7 @@ defmodule AttestoMCP.Server.Options do
     :elicitation_allow_loopback_http,
     :output_canonicalization,
     :tool_argument_keys,
+    :tool_schema_errors_as_results,
     :max_body_bytes,
     :max_message_bytes,
     :max_queue,
@@ -139,6 +140,7 @@ defmodule AttestoMCP.Server.Options do
       |> Keyword.put_new(:elicitation_allow_loopback_http, false)
       |> Keyword.put_new(:output_canonicalization, :strict)
       |> Keyword.put_new(:tool_argument_keys, :strings)
+      |> Keyword.put_new(:tool_schema_errors_as_results, false)
       |> Keyword.put_new(:stream_keepalive_ms, 15_000)
       |> Keyword.put_new(:max_queue, 128)
       |> Keyword.put_new(:rate_limits, @rate_defaults)
@@ -291,6 +293,9 @@ defmodule AttestoMCP.Server.Options do
 
     unless opts[:tool_argument_keys] in [:strings, :atoms],
       do: raise(ArgumentError, ":tool_argument_keys must be :strings or :atoms")
+
+    unless is_boolean(opts[:tool_schema_errors_as_results]),
+      do: raise(ArgumentError, ":tool_schema_errors_as_results must be boolean")
 
     unless is_boolean(opts[:schema_formats]),
       do: raise(ArgumentError, ":schema_formats must be boolean")
