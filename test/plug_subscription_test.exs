@@ -494,13 +494,13 @@ defmodule AttestoMCP.Server.PlugSubscriptionTest do
     end
   end
 
-  test "reads verified subscription delivery scopes through ResourceContext" do
+  test "invalid scope tokens grant no scopes during authentication or subscription delivery" do
     server = start_supervised!({Server, []})
     config = AttestoMCP.Test.Factory.config()
     scope = AttestoMCP.Scopes.tools_read()
     token = AttestoMCP.Test.Factory.access_token(config, scopes: [scope])
     {:ok, claims} = Attesto.Token.peek_signed_claims(config, token)
-    claims = Map.put(claims, "scope", "  #{scope}  a ")
+    claims = Map.put(claims, "scope", "#{scope} a\tb")
     pem = Attesto.Keystore.Static.signing_pem()
 
     token =
@@ -510,20 +510,39 @@ defmodule AttestoMCP.Server.PlugSubscriptionTest do
         claims
       )
 
+    auth = AttestoMCP.Plug.Authenticate
+    auth_opts = auth.init(config: config, resource: @resource, resource_audience: @resource)
+
+    initial_conn =
+      conn(:post, "/mcp")
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> auth.call(auth_opts)
+
+    refute initial_conn.halted
+    assert initial_conn.assigns.attesto_mcp_scopes == []
+
     plug =
       Server.Plug.init(server: server, path: "/mcp", auth: [config: config, resource: @resource])
+
+    # Allow the stream to open with the empty grant so we can exercise its
+    # delivery reauthorization separately from the initial method scope check.
+    plug = put_in(plug.opts[:scope_policy], %{"subscriptions/listen" => :selected_definition})
 
     id = 997
     pid = start_stream(self(), plug, token, id, %{"toolsListChanged" => true})
     assert :ok = await_subscriptions(server, 1)
-    assert :ok = Server.publish(server, %{"type" => "toolsListChanged"})
+
+    # Invoke delivery reauthorization directly because the empty initial grant
+    # would suppress a scoped notification before this callback runs.
+    %{subscriptions: subscriptions} = :sys.get_state(server)
+    %{subscriptions: subscriptions} = :sys.get_state(subscriptions)
+    [subscription] = Map.values(subscriptions)
+    owner = %{principal: subscription.principal, tenant: subscription.tenant}
+
+    refute subscription.authorize.(Map.put(owner, :required_scopes, []))
+
     Server.close_subscription(server, id, pid)
-    assert_receive {:subscription_done, ^id, conn}, 2_000
-
-    delivered? =
-      Enum.any?(stream_messages(conn), &(&1["method"] == "notifications/tools/list_changed"))
-
-    assert delivered? == scope in Attesto.ResourceContext.scopes(claims)
+    assert_receive {:subscription_done, ^id, _conn}, 2_000
   end
 
   test "mTLS subscription delivery retains the verified certificate binding" do

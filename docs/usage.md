@@ -195,7 +195,7 @@ table. Review the generated notice and host migration status before enabling
 CIMD.
 
 This path supports direct public-Hex `attesto_phoenix` requirements that
-overlap `>= 5.4.0 and < 6.0.0` and Req requirements that overlap
+overlap `>= 5.5.0 and < 6.0.0` and Req requirements that overlap
 `>= 0.6.1 and < 1.0.0`. Existing stable requirements are narrowed to their
 intersection, which must contain at least one stable release; pre-release-only
 matches are intentionally rejected. The task accepts only the public packages
@@ -500,7 +500,7 @@ dependency:
 ```elixir
 defp deps do
   [
-    {:attesto_mcp_server, "~> 3.18"},
+    {:attesto_mcp_server, "~> 3.19"},
     {:bandit, ">= 1.16.0 and < 2.0.0"}
   ]
 end
@@ -629,7 +629,7 @@ request exactly the hint receive only the method's minimum. On a server that
 filters listings by scope, they cannot see hidden tools and receive no
 `403 insufficient_scope` for them to trigger step-up authorization.
 
-The package requires `attesto_mcp >= 2.15.0 and < 3.0.0` and calls the public
+The package requires `attesto_mcp >= 2.16.0 and < 3.0.0` and calls the public
 `ProtectResource.prepare/1`, `authenticate/2`, and `authorize/3` contract
 directly. It shares the Origin check with
 `AttestoMCP.Plug.Authenticate.origin_allowed?/2`.

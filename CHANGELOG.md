@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [3.19.0] - 2026-12-16
 
 ### Added
 
@@ -45,11 +45,19 @@
   mode defaults to form, and an empty elicitation capability authorizes form
   only.
 
+- Before, initial HTTP authentication and stream reauthorization split verified
+  access token scope claims on any ASCII whitespace. After, both use a single
+  ASCII space as the delimiter, and a claim with any invalid scope token grants
+  no scopes (RFC 6749 §3.3).
+
 ### Changed
 
-- Stream reauthorization reads the verified access token scope
-  claim through `Attesto.ResourceContext.scopes/1` (RFC 9068 §2.2.3), so it
-  follows the core library’s parsing. Behavior is unchanged on attesto 2.39.x.
+- Requires `attesto >= 2.40.0 and < 3.0.0` (was `>= 2.39.0`).
+- Requires `attesto_mcp >= 2.16.0 and < 3.0.0` (was `>= 2.15.0`).
+- The installer requires `attesto_phoenix >= 5.5.0 and < 6.0.0` (was `>= 5.4.0`).
+- Stream reauthorization reads the verified access token scope claim through
+  `Attesto.ResourceContext.scopes/1` (RFC 9068 §2.2.3), so it uses the core
+  library's strict scope parsing.
 
 - Requires optional `mint >= 1.12.1 and < 2.0.0` (was `>= 1.12.0`). Mint 1.12.0
   raised a `MatchError` on every HTTPS connection that used the default trust

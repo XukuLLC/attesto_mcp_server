@@ -1,5 +1,25 @@
 # Migration runbook
 
+## 3.19 dependency floors and authorization behavior
+
+Version 3.19 requires `attesto >= 2.40.0 and < 3.0.0` and
+`attesto_mcp >= 2.16.0 and < 3.0.0`. Upgrade those packages before deploying
+the server. The installer requires `attesto_phoenix >= 5.5.0 and < 6.0.0`.
+
+- Method checks, definition checks, legacy streams, and modern subscriptions
+  honor broader scopes configured in `auth: [scope_hierarchy: ...]`.
+  Insufficient-scope challenges still list the operation's required scopes.
+- Elicitation requires the client to declare the requested mode. An
+  undeclared mode returns the missing-capability error. An omitted mode
+  defaults to form, and an empty elicitation capability authorizes form only.
+- Initial HTTP authentication and stream reauthorization split verified
+  access token scope claims on ASCII spaces. A claim containing any invalid
+  scope token grants no scopes (RFC 6749 §3.3).
+
+Set `tool_schema_errors_as_results: true` to return an `isError` tool result
+with bounded correction feedback for schema-invalid object or omitted
+arguments. The default returns JSON-RPC `-32602` for these failures.
+
 ## 3.18 MCP Apps and dependency requirements
 
 Version 3.18 requires `plug >= 1.20.6 and < 2.0.0`. If your application

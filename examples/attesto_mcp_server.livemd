@@ -457,7 +457,7 @@ false = Process.alive?(bandit)
 
 For a supervised application and real OAuth clients, continue with
 [setup](https://github.com/XukuLLC/attesto_mcp_server/blob/main/docs/setup.md). A Phoenix host already
-using `attesto_phoenix` can reuse its validated authorization configuration with
+using `attesto_phoenix >= 5.5.0 and < 6.0.0` can reuse its validated authorization configuration with
 `mix igniter.install attesto_mcp_server --base-url https://mcp.example.com`.
 Review the generated notices, storage migrations, granted scopes, and starter
 test. The [usage guide](https://hexdocs.pm/attesto_mcp_server/usage.html) covers

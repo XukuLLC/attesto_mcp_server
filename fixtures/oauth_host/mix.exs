@@ -9,10 +9,10 @@ defmodule OAuthHost.MixProject do
 
   defp deps do
     [
-      family_dep(:attesto, ">= 2.39.0 and < 3.0.0", override: true),
+      family_dep(:attesto, ">= 2.40.0 and < 3.0.0", override: true),
       family_dep(:attesto_client, ">= 2.23.0 and < 3.0.0"),
-      family_dep(:attesto_mcp, ">= 2.15.0 and < 3.0.0", override: true),
-      family_dep(:attesto_phoenix, ">= 5.4.0 and < 6.0.0"),
+      family_dep(:attesto_mcp, ">= 2.16.0 and < 3.0.0", override: true),
+      family_dep(:attesto_phoenix, ">= 5.5.0 and < 6.0.0"),
       {:attesto_mcp_server, path: Path.expand("../..", __DIR__)},
       {:phoenix, ">= 1.7.0 and < 2.0.0"},
       {:bandit, "~> 1.14", override: true, only: :test},
