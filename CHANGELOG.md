@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Add `tool_schema_errors_as_results: true` as an opt-in for tool input schema
+  errors, with bounded feedback to help the caller correct the arguments.
+  The default is unchanged.
+
 ### Security
 
 - The test-only Postgrex requirement, the consumer example and the installer
@@ -15,6 +21,14 @@
   and should leave 0.23.0.
 
 ### Behavior change
+
+- Before, tool input schema failures always returned JSON-RPC `-32602`.
+  After, a server with `tool_schema_errors_as_results: true` returns an
+  `isError` tool result for schema-invalid object or omitted arguments, as
+  described in the Tools Error Handling sections for
+  [MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#error-handling)
+  and [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling).
+  Omit the option or set it to `false` to keep the previous behavior.
 
 - Before, the server could reject an operation or suppress a notification when
   a token granted a broader scope configured in `auth: [scope_hierarchy: ...]`.

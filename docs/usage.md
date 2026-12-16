@@ -959,6 +959,26 @@ items, or pattern properties. Dispatch never invokes it automatically, and a
 required property must pass the registered input schema before the handler can
 run.
 
+By default, a `tools/call` that fails the tool's `inputSchema` returns JSON-RPC
+`-32602` with `data.reason: "tool_arguments_invalid"`. Set
+`tool_schema_errors_as_results: true` in the server startup options to return a
+tool result with `isError: true` when the supplied arguments object, or the
+empty object used for omitted arguments, fails the schema. The text lists
+JSON pointers and schema keywords without argument values. It uses at most
+20 lines and 2 KiB, including a count of omitted violations when truncated.
+The handler is skipped. Unknown tools, malformed call parameters, and
+non-object `arguments` still produce protocol errors.
+
+MCP 2025-11-25 and 2026-07-28 classify input validation failures as tool
+execution errors, so their Error Handling sections describe the opt-in
+result. [MCP 2025-11-25 Error Handling](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#error-handling),
+[MCP 2026-07-28 Error Handling](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling).
+
+MCP 2025-06-18 lists invalid arguments under protocol errors and invalid
+input data under tool execution errors, leaving server-side `inputSchema`
+failures ambiguous. The option also applies to this revision.
+[MCP 2025-06-18 Error Handling](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#error-handling).
+
 For deliberately client-visible business failures, return:
 
 ```elixir

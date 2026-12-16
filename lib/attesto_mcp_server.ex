@@ -76,7 +76,16 @@ defmodule AttestoMCP.Server.API do
   @typedoc "One primitive registration accepted by the atomic batch and startup APIs."
   @type registration :: {atom(), String.t(), map() | keyword()}
 
-  @typedoc "A supported server startup option and its value."
+  @typedoc """
+  A supported server startup option and its value.
+
+  With `:tool_schema_errors_as_results` set to `false` (the default),
+  tool input schema failures return JSON-RPC `-32602`. Set it to `true`
+  to receive an `isError` tool result when object or omitted arguments
+  fail the schema. MCP 2025-11-25 and 2026-07-28 describe this tool result
+  in Error Handling.
+  MCP 2025-06-18 leaves the classification of input schema failures ambiguous.
+  """
   @type server_option ::
           {:name, atom()}
           | {:protocol_versions, [String.t()]}
@@ -93,6 +102,7 @@ defmodule AttestoMCP.Server.API do
           | {:max_json_bytes, pos_integer()}
           | {:output_canonicalization, :strict | :json | :jason}
           | {:tool_argument_keys, :strings | :atoms}
+          | {:tool_schema_errors_as_results, boolean()}
           | {:max_body_bytes, pos_integer()}
           | {:max_message_bytes, pos_integer()}
           | {:max_queue, pos_integer()}

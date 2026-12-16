@@ -5722,7 +5722,13 @@ defmodule AttestoMCP.Server do
 
   defp call_tool(params, context, runtime, opts, era) do
     name = params["name"]
-    arguments = params["arguments"] || %{}
+    raw_arguments = Map.get(params, "arguments", %{})
+
+    arguments =
+      if runtime.opts[:tool_schema_errors_as_results],
+        do: raw_arguments,
+        else: raw_arguments || %{}
+
     salient = Retry.salient(params)
     operation = %{"tool" => name}
 
@@ -5765,8 +5771,11 @@ defmodule AttestoMCP.Server do
       )
       |> restrict_tool_retry_hints(state_payload, era)
     else
-      false ->
+      error when error in [false, {:error, :tool_arguments_invalid}] ->
         {:error, Error.invalid_params(%{"reason" => "tool_arguments_invalid"})}
+
+      {:error, {:tool_schema_error, message}} ->
+        {:ok, tool_schema_error_result(message, era, context[:request_id], runtime.opts, opts)}
 
       {:missing_inputs, payload, requests} ->
         recover_missing_inputs(
@@ -6002,7 +6011,17 @@ defmodule AttestoMCP.Server do
   end
 
   defp prepare_tool_handler_arguments(arguments, responses, tool, runtime) do
-    case Schema.validate(arguments, tool.input_schema, schema_validation_opts(runtime.opts)) do
+    validation_opts = schema_validation_opts(runtime.opts)
+    as_result? = runtime.opts[:tool_schema_errors_as_results]
+
+    validation =
+      if as_result? do
+        Schema.validate_with_error_message(arguments, tool.input_schema, validation_opts)
+      else
+        Schema.validate(arguments, tool.input_schema, validation_opts)
+      end
+
+    case validation do
       :ok ->
         with :ok <-
                Retry.reject_collisions(
@@ -6019,8 +6038,11 @@ defmodule AttestoMCP.Server do
            )}
         end
 
-      _ ->
-        {:error, Error.invalid_params(%{"reason" => "tool_arguments_invalid"})}
+      {:error, message} when as_result? ->
+        {:error, {:tool_schema_error, message}}
+
+      {:error, _reason} ->
+        {:error, :tool_arguments_invalid}
     end
   end
 
@@ -6673,6 +6695,18 @@ defmodule AttestoMCP.Server do
 
   defp revision_descriptor(descriptor, @legacy_2025_06_18), do: Map.delete(descriptor, "icons")
   defp revision_descriptor(descriptor, _version), do: descriptor
+
+  defp tool_schema_error_result(message, era, id, runtime_opts, dispatch_opts) do
+    result = tool_error_result(Result.error(message), era)
+    wire_result = if era == @modern, do: stamp_server_info(result, runtime_opts), else: result
+
+    if Schema.json_value(wire_result, json_budget_opts(runtime_opts)) == :ok and
+         response_frame_fits?(id, wire_result, Keyword.get(dispatch_opts, :max_response_bytes)) do
+      result
+    else
+      tool_error_result(Result.error(Schema.ValidationMessage.fallback()), era)
+    end
+  end
 
   defp tool_error_result(reason, era) do
     {message, code} = client_error_fields(reason, "tool execution failed")
