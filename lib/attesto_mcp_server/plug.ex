@@ -101,6 +101,7 @@ defmodule AttestoMCP.Server.Plug do
     AuthOutcome,
     AuthRefusal,
     Error,
+    Events,
     HeaderName,
     HostCallback,
     JSONRPC,
@@ -1150,7 +1151,7 @@ defmodule AttestoMCP.Server.Plug do
            ) do
       cond do
         request.kind == :request and
-          request.method == "subscriptions/listen" and
+          request.method in ["subscriptions/listen", "events/stream"] and
             not subscription_reauthorization_available?(state) ->
           error_response(
             conn,
@@ -1158,6 +1159,9 @@ defmodule AttestoMCP.Server.Plug do
             Error.internal(%{"reason" => "subscription_reauthorization_unavailable"}),
             state.auth_opts
           )
+
+        request.kind == :request and request.method == "events/stream" and era == @modern ->
+          dispatch_event_stream(conn, state, request, context, definition_authorizer)
 
         request.kind == :response and era == @legacy ->
           dispatch_legacy_response(conn, state, request, session_id)
@@ -1207,8 +1211,29 @@ defmodule AttestoMCP.Server.Plug do
   defp http_required_scopes_for(state, request) do
     if ScopePolicy.definition_mode?(scope_policy_for(request, state)),
       do: [],
-      else: required_scopes_for(request, state.scope_opts)
+      else: required_scopes_for(request, state.scope_opts, state.server)
   end
+
+  # A listen stream always keeps the method scope. An event stream follows the
+  # scope policy, because each run authorizes its event type as well.
+  defp stream_required_scopes(state, %{method: "events/stream"} = request),
+    do: http_required_scopes_for(state, request)
+
+  defp stream_required_scopes(state, request), do: required_scopes_for(request, state.scope_opts)
+
+  # An extension method's scopes come from its registration.
+  defp required_scopes_for(%{kind: :request, method: method} = request, opts, server) do
+    if ScopeMap.supported_method?(method) do
+      required_scopes_for(request, opts)
+    else
+      case Server.extension_method_scopes(server, method) do
+        [] -> required_scopes_for(request, opts)
+        scopes -> scopes
+      end
+    end
+  end
+
+  defp required_scopes_for(request, opts, _server), do: required_scopes_for(request, opts)
 
   defp put_scope_hierarchy(context, auth_opts) do
     case Keyword.fetch(auth_opts, :scope_hierarchy) do
@@ -1610,7 +1635,7 @@ defmodule AttestoMCP.Server.Plug do
     category =
       cond do
         method in ["completion/complete"] -> :completion
-        method == "subscriptions/listen" -> :subscriptions
+        method in ["subscriptions/listen", "events/stream"] -> :subscriptions
         true -> :calls
       end
 
@@ -2045,6 +2070,78 @@ defmodule AttestoMCP.Server.Plug do
         })
 
         conn
+    end
+  end
+
+  # The stream opens only after the first handler run succeeds, so an invalid
+  # subscription is an ordinary JSON-RPC error response. The connection process
+  # then runs the stream until the client leaves or the deadline passes.
+  defp dispatch_event_stream(conn, state, request, context, definition_authorizer) do
+    options = Server.options(state.server)
+    lifetime = state.opts[:subscription_timeout] || options[:subscription_timeout] || 300_000
+    deadline = System.monotonic_time(:millisecond) + lifetime
+
+    dispatch_opts = [
+      version: @modern,
+      transport: :http,
+      owner: self(),
+      definition_authorizer: definition_authorizer
+    ]
+
+    {_id, opened} =
+      Server.dispatch(
+        state.server,
+        request,
+        context,
+        Keyword.put(dispatch_opts, :event_stream, :open)
+      )
+
+    if Map.has_key?(opened, "error") do
+      send_json(conn, error_status(opened, @modern), opened)
+    else
+      Telemetry.execute([:stream, :open], %{count: 1}, %{transport: :http, method: request.method})
+
+      conn =
+        conn
+        |> put_resp_content_type("text/event-stream")
+        |> put_resp_header("cache-control", "no-cache")
+        |> put_resp_header("vary", "authorization")
+        |> put_resp_header("x-accel-buffering", "no")
+        |> send_chunked(200)
+
+      stream_opts = [
+        deadline: deadline,
+        event_heartbeat_ms: options[:event_heartbeat_ms]
+      ]
+
+      {outcome, conn} =
+        state.server
+        |> Events.stream(
+          request,
+          opened,
+          stream_opts,
+          conn,
+          fn message, conn -> chunk_event(conn, message) end,
+          Events.repoll(state.server, request, context, dispatch_opts)
+        )
+        |> finish_event_stream()
+
+      Telemetry.execute([:stream, :close], %{count: 1}, %{transport: :http, outcome: outcome})
+      conn
+    end
+  end
+
+  defp finish_event_stream({:final, response, conn}) do
+    {_result, conn} = chunk_event(conn, response)
+    {:completed, conn}
+  end
+
+  defp finish_event_stream({outcome, conn}), do: {outcome, conn}
+
+  defp chunk_event(conn, message) do
+    case chunk(conn, sse_event(message)) do
+      {:ok, conn} -> {:ok, conn}
+      {:error, _reason} -> {:closed, conn}
     end
   end
 
@@ -3123,6 +3220,19 @@ defmodule AttestoMCP.Server.Plug do
     _ -> []
   end
 
+  defp registered_header_declarations(
+         server,
+         %{method: method, params: params},
+         context,
+         definition_authorizer
+       )
+       when method in ["events/poll", "events/stream"] do
+    case Server.event_definition(server, params["name"], context, definition_authorizer) do
+      {:ok, event} -> collect_runtime_header_declarations(event.input_schema, [])
+      :error -> []
+    end
+  end
+
   defp registered_header_declarations(_server, _request, _context, _definition_authorizer),
     do: []
 
@@ -3216,7 +3326,7 @@ defmodule AttestoMCP.Server.Plug do
   # Mcp-Name mirrors the body field the method acts on, so an intermediary
   # that routes or authorizes on the header sees the target that is used.
   defp request_name(%{params: params, method: method})
-       when method in ["tools/call", "prompts/get"],
+       when method in ["tools/call", "prompts/get", "events/poll", "events/stream"],
        do: params["name"]
 
   defp request_name(%{params: params, method: "resources/read"}), do: params["uri"]
@@ -3909,11 +4019,12 @@ defmodule AttestoMCP.Server.Plug do
 
   defp maybe_subscription_authorizer(
          context,
-         %{method: "subscriptions/listen"} = request,
+         %{method: method} = request,
          conn,
          state
-       ) do
-    required = required_scopes_for(request, state.scope_opts)
+       )
+       when method in ["subscriptions/listen", "events/stream"] do
+    required = stream_required_scopes(state, request)
     token = access_token(conn)
 
     Map.put(context, :subscription_authorize, fn owner ->

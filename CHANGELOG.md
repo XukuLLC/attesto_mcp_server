@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Serve [MCP Events](https://github.com/modelcontextprotocol/ext-events) (beta
+  extension `io.modelcontextprotocol/events`, revision `2026-07-28`) with poll
+  and push delivery. Register an event type with
+  `AttestoMCP.Server.API.register_event/3`; its one handler returns the events
+  after a cursor and serves both modes. Nothing is advertised until an event type
+  is registered. Webhook delivery is not supported.
+- `AttestoMCP.Server.API.notify_event/2` wakes this node's open event streams.
+  The `event_poll_ms` (default `5_000`) and `event_heartbeat_ms` (default
+  `30_000`) options set the intervals.
+- `AttestoMCP.Server.API.register_method/3` adds a request method for an MCP
+  extension of your own. Each method declares its extension and at least one
+  required scope, and HTTP callers without it get a step-up challenge.
+- `scope_map` accepts `events/list`, `events/poll` and `events/stream`, and
+  `scope_policy` accepts them too.
+
+### Security
+
+- Requires `plug >= 1.21.0 and < 2.0.0` (was `>= 1.20.6`). Plug 1.21.0 fixes
+  uploaded files being readable by other local users (CVE-2026-155471). It also
+  lowers the default `Plug.Parsers` limits for the whole application; see the
+  [migration notes](docs/migration.md).
+
 ## [3.19.0] - 2026-12-16
 
 ### Added

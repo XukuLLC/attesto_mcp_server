@@ -50,6 +50,16 @@ defmodule AttestoMCP.Server.Error do
   def insufficient_scope(scopes),
     do: new(-32003, "insufficient_scope", %{"required_scopes" => scopes}, 403)
 
+  @doc false
+  def event_not_found, do: new(-32_023, "NotFound", %{"kind" => "event"}, 200)
+
+  @doc false
+  def forbidden, do: new(-32_024, "Forbidden", nil, 200)
+
+  @doc false
+  def unsupported(feature, data \\ %{}) when is_binary(feature) and is_map(data),
+    do: new(-32_026, "Unsupported", Map.put(data, "feature", feature), 200)
+
   def rate_limited,
     do: new(-33029, "Rate limit exceeded", %{"reason" => "rate_limited"}, 429)
 

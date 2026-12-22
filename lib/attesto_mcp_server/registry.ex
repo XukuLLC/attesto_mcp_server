@@ -2,7 +2,8 @@ defmodule AttestoMCP.Server.Registry do
   @moduledoc "Deterministic, authorization-filtered MCP primitive registry."
 
   @typedoc "Supported registration categories."
-  @type primitive :: :tool | :resource | :template | :prompt | :completion | :skill
+  @type primitive ::
+          :tool | :resource | :template | :prompt | :completion | :skill | :event | :method
 
   @typedoc "A normalized JSON-compatible primitive definition."
   @type definition :: map()
@@ -12,6 +13,7 @@ defmodule AttestoMCP.Server.Registry do
 
   alias AttestoMCP.Server.{
     CachePolicy,
+    ExtensionMethods,
     HeaderName,
     HostCallback,
     Icons,
@@ -23,7 +25,7 @@ defmodule AttestoMCP.Server.Registry do
     UriTemplate
   }
 
-  @types [:tool, :resource, :template, :prompt, :completion, :skill]
+  @types [:tool, :resource, :template, :prompt, :completion, :skill, :event, :method]
   @max_identity_bytes 256
   @max_name_bytes 64
   @max_definition_depth 64
@@ -38,6 +40,12 @@ defmodule AttestoMCP.Server.Registry do
     "description" => :description,
     "input_schema" => :input_schema,
     "inputSchema" => :input_schema,
+    "payload_schema" => :payload_schema,
+    "payloadSchema" => :payload_schema,
+    "params_schema" => :params_schema,
+    "paramsSchema" => :params_schema,
+    "delivery" => :delivery,
+    "extension" => :extension,
     "output_schema" => :output_schema,
     "outputSchema" => :output_schema,
     "annotations" => :annotations,
@@ -526,6 +534,8 @@ defmodule AttestoMCP.Server.Registry do
   defp json_fields(:prompt), do: [:annotations]
   defp json_fields(:completion), do: [:annotations]
   defp json_fields(:skill), do: [:annotations, :frontmatter, :resources]
+  defp json_fields(:event), do: [:annotations, :input_schema, :payload_schema]
+  defp json_fields(:method), do: [:annotations, :params_schema]
 
   defp normalize_json_fields(definition, fields) do
     Enum.reduce_while(fields, {:ok, definition}, fn field, {:ok, acc} ->
@@ -778,6 +788,51 @@ defmodule AttestoMCP.Server.Registry do
      )}
   end
 
+  defp defaults(:event, identity, definition) do
+    {:ok,
+     %{
+       identity: identity,
+       name: identity,
+       description: "Event " <> identity,
+       delivery: ["poll", "push"],
+       input_schema: %{"type" => "object"},
+       payload_schema: %{"type" => "object"},
+       annotations: %{},
+       required_scopes: [],
+       alternative_scope_sets: [],
+       handler: nil
+     }
+     |> Map.merge(definition)
+     |> Map.update!(:delivery, &delivery_modes/1)}
+  end
+
+  defp defaults(:method, identity, definition) do
+    {:ok,
+     Map.merge(
+       %{
+         identity: identity,
+         name: identity,
+         description: "",
+         extension: nil,
+         params_schema: nil,
+         annotations: %{},
+         required_scopes: [],
+         alternative_scope_sets: [],
+         handler: nil
+       },
+       definition
+     )}
+  end
+
+  defp delivery_modes(modes) when is_list(modes) do
+    Enum.map(modes, fn
+      mode when mode in [:poll, :push] -> Atom.to_string(mode)
+      mode -> mode
+    end)
+  end
+
+  defp delivery_modes(modes), do: modes
+
   defp validate_common(value, max_bytes) do
     with :ok <- valid_text(value[:name], :name),
          :ok <-
@@ -904,6 +959,60 @@ defmodule AttestoMCP.Server.Registry do
   end
 
   defp validate_type(:skill, value, _max_bytes), do: Skills.validate_entry(value)
+
+  defp validate_type(:event, value, max_bytes) do
+    with :ok <- same_name(value),
+         :ok <- valid_name(value[:name], :name),
+         :ok <- valid_delivery(value[:delivery]),
+         :ok <- required_handler(value[:handler]) do
+      with :ok <- valid_tool_input_schema(value[:input_schema], max_bytes),
+           true <- is_map(value[:payload_schema]) || {:error, :invalid_schema},
+           :ok <- Schema.validate_schema(value[:payload_schema], max_bytes: max_bytes) do
+        :ok
+      else
+        {:error, reason} -> {:error, {:invalid_schema, reason}}
+      end
+    end
+  end
+
+  # A method is authorized before its handler exists for the caller, so its
+  # scopes are one all-of list that can be named in a step-up challenge.
+  defp validate_type(:method, value, max_bytes) do
+    with :ok <- same_name(value),
+         :ok <- required_handler(value[:handler]) do
+      cond do
+        not ExtensionMethods.valid_extension?(value[:extension]) ->
+          {:error, {:invalid_definition, :extension}}
+
+        value[:required_scopes] == [] ->
+          {:error, {:invalid_definition, :required_scopes}}
+
+        value[:alternative_scope_sets] != [] ->
+          {:error, {:invalid_definition, :alternative_scope_sets}}
+
+        true ->
+          case optional_schema(value[:params_schema], max_bytes) do
+            :ok -> :ok
+            {:error, reason} -> {:error, {:invalid_schema, reason}}
+          end
+      end
+    end
+  end
+
+  # Requests are looked up by identity, so the published name is the same.
+  defp same_name(%{identity: identity, name: identity}), do: :ok
+  defp same_name(_value), do: {:error, {:invalid_definition, :name}}
+
+  defp required_handler(nil), do: {:error, {:invalid_definition, :handler}}
+  defp required_handler(_handler), do: :ok
+
+  defp valid_delivery([_ | _] = modes) do
+    if Enum.uniq(modes) == modes and Enum.all?(modes, &(&1 in ["poll", "push"])),
+      do: :ok,
+      else: {:error, {:invalid_definition, :delivery}}
+  end
+
+  defp valid_delivery(_modes), do: {:error, {:invalid_definition, :delivery}}
 
   defp optional_schema(nil, _max_bytes), do: :ok
 
@@ -1042,7 +1151,12 @@ defmodule AttestoMCP.Server.Registry do
       :skill ->
         valid_uri(identity)
 
-      type when type in [:tool, :prompt, :completion] ->
+      :method ->
+        if ExtensionMethods.valid_name?(identity),
+          do: :ok,
+          else: {:error, {:invalid_definition, :identity}}
+
+      type when type in [:tool, :prompt, :completion, :event] ->
         if valid_name(identity, :identity) == :ok,
           do: :ok,
           else: {:error, {:invalid_definition, :identity}}

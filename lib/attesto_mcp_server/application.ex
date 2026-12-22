@@ -13,6 +13,7 @@ defmodule AttestoMCP.Server.Application do
         type: :worker
       },
       AttestoMCP.Server.Schema.Cache,
+      {Registry, keys: :duplicate, name: AttestoMCP.Server.Events.wakeups()},
       {DynamicSupervisor, strategy: :one_for_one, name: AttestoMCP.Server.DynamicSupervisor}
     ]
 

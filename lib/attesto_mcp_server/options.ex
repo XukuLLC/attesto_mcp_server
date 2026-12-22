@@ -57,6 +57,8 @@ defmodule AttestoMCP.Server.Options do
     :stream_queue_size,
     :subscription_queue_size,
     :subscription_timeout,
+    :event_poll_ms,
+    :event_heartbeat_ms,
     :rate_limits,
     :rate_limit_ipv6_prefix,
     :cursor_secret,
@@ -143,6 +145,8 @@ defmodule AttestoMCP.Server.Options do
       |> Keyword.put_new(:tool_schema_errors_as_results, false)
       |> Keyword.put_new(:stream_keepalive_ms, 15_000)
       |> Keyword.put_new(:max_queue, 128)
+      |> Keyword.put_new(:event_poll_ms, 5_000)
+      |> Keyword.put_new(:event_heartbeat_ms, 30_000)
       |> Keyword.put_new(:rate_limits, @rate_defaults)
       |> Keyword.put_new(:rate_limit_ipv6_prefix, 64)
       |> Keyword.put(:modern_tasks, false)
@@ -341,6 +345,8 @@ defmodule AttestoMCP.Server.Options do
       :max_request_timeout,
       :client_request_timeout,
       :max_queue,
+      :event_poll_ms,
+      :event_heartbeat_ms,
       :stream_queue_size,
       :subscription_queue_size,
       :session_idle_timeout,
