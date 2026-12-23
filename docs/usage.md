@@ -1303,7 +1303,9 @@ normalized per RFC 3986 section 6.2.2 (decoding percent-encoded unreserved
 characters, uppercasing remaining percent-encoding hex digits, lowercasing the
 scheme, and refusing malformed percent-encoding) before static lookup and
 template matching, and an exact static match shadows templates even when the
-caller is denied access to that static resource. The policy is opt-in and only supports the five methods
+caller is denied access to that static resource. A static resource also shadows
+a template that would resolve the request to the same variables as the static
+resource's own URI, such as `a%40b` for `a@b`. The policy is opt-in and only supports the five methods
 shown. Omitted policy retains generic method scopes, empty `scope_map` entries
 retain their documented defaults, and a policy method cannot overlap
 `scope_map` even with an empty list. An explicit Plug `scope_map` replaces the
@@ -2370,8 +2372,13 @@ then reconnects from its cursor.
 and `:authorize`. An event type the caller cannot use is missing from
 `events/list` and otherwise looks unregistered. Every run on a stream checks
 the access token, the scopes, `:authorize` and the handler's own check again. If
-access is lost, the subscription ends with `Forbidden`. If the token expires or
-is revoked, the stream closes and the client reconnects with a new token.
+access is lost, the subscription ends with `Forbidden`. If the token no longer
+verifies, for example because it expired, the stream closes and the client
+reconnects with a new token. As with `subscriptions/listen`, this check uses
+Attesto's own token verification and the `:principal` callback, not a custom
+`:verify`. Revocation that only `:verify` knows about applies when the client
+next connects, so refuse it in the handler or shorten `subscription_timeout` if
+that is too late.
 
 Open streams do not count toward `max_concurrency`, but each handler run does.
 Opening a stream uses the `:subscriptions` rate limit and polling uses

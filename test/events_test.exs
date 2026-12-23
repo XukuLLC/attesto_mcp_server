@@ -156,6 +156,9 @@ defmodule AttestoMCP.Server.EventsTest do
             %{delivery: [:poll, :poll]},
             %{handler: nil},
             %{name: "other"},
+            %{required_scope: ["admin"]},
+            %{"requiredScope" => ["admin"]},
+            %{output_schema: %{}},
             %{input_schema: %{"type" => "string"}},
             %{payload_schema: true}
           ] do

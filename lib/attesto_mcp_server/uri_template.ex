@@ -119,6 +119,38 @@ defmodule AttestoMCP.Server.UriTemplate do
     %{work: @max_template_match_work, candidates: @max_template_match_candidates}
   end
 
+  # Two URIs that a template resolves to the same variables are the same
+  # resource to its handler, however they are spelled. These two functions find
+  # the static resources a template match would otherwise bypass: the key
+  # narrows the catalog, and `same_resource?/3` decides.
+
+  @doc false
+  @spec equivalence_key(String.t()) :: binary()
+  def equivalence_key(uri) when is_binary(uri) do
+    # Equal variables can differ in percent-encoding, in `+` for a space, and
+    # in the order of query pairs. Unequal URIs may share a key.
+    bytes =
+      for <<byte <- URI.decode(uri)>> do
+        case byte do
+          ?+ -> ?\s
+          ?& -> ??
+          byte -> byte
+        end
+      end
+
+    :crypto.hash(:sha256, Enum.sort(bytes))
+  end
+
+  @doc false
+  @spec same_resource?(String.t(), String.t(), map()) :: boolean()
+  def same_resource?(template, static_uri, params) do
+    case match(template, static_uri, new_budget()) do
+      {:ok, static_params, _budget} -> static_params == params
+      {:error, _budget} -> false
+      {:exhausted, _budget} -> true
+    end
+  end
+
   defp template_literal_boundaries_match?(parts, uri)
        when is_list(parts) and is_binary(uri) do
     literals = for {:literal, literal} <- parts, do: literal

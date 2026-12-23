@@ -159,12 +159,17 @@ defmodule AttestoMCP.Server.Registry do
 
   def fetch(_pid, _type, _identity), do: :error
 
-  @doc "Returns definitions matching one wire-level tool name or exact resource URI."
-  @spec candidates(pid(), :tool | :resource, String.t()) :: [definition()]
-  def candidates(pid, type, selector) when type in [:tool, :resource] and is_binary(selector),
+  @selector_types [:tool, :resource, :equivalent_resource]
+
+  @doc """
+  Returns definitions matching one wire-level tool name, exact resource URI, or
+  `UriTemplate.equivalence_key/1`.
+  """
+  @spec candidates(pid(), :tool | :resource | :equivalent_resource, String.t()) :: [definition()]
+  def candidates(pid, type, selector) when type in @selector_types and is_binary(selector),
     do: GenServer.call(pid, {:candidates, type, selector})
 
-  def candidates(_pid, _type, _selector), do: []
+  def candidates(_pid, type, _selector) when type in @selector_types, do: []
 
   @doc false
   @spec scope_sets(definition()) :: [[String.t()]]
@@ -213,7 +218,7 @@ defmodule AttestoMCP.Server.Registry do
     {:ok,
      %{
        items: Map.new(@types, &{&1, %{}}),
-       selectors: %{tool: %{}, resource: %{}},
+       selectors: %{},
        revision: 0,
        opts: opts,
        max_json_bytes: max_bytes
@@ -320,25 +325,29 @@ defmodule AttestoMCP.Server.Registry do
   end
 
   def handle_call({:candidates, type, selector}, _from, state)
-      when type in [:tool, :resource] do
+      when type in @selector_types do
     {:reply, get_in(state.selectors, [type, selector]) || [], state}
   end
 
   defp build_selector_indexes(items) do
-    Map.new([:tool, :resource], fn type ->
-      selector_key = if type == :tool, do: :name, else: :uri
+    selectors = %{
+      tool: {:tool, & &1.name},
+      resource: {:resource, & &1.uri},
+      equivalent_resource: {:resource, &UriTemplate.equivalence_key(&1.uri)}
+    }
 
+    Map.new(selectors, fn {selector_type, {type, selector}} ->
       index =
         items
         |> Map.fetch!(type)
         |> Map.values()
         |> Enum.sort_by(& &1.identity)
         |> Enum.reduce(%{}, fn definition, acc ->
-          Map.update(acc, definition[selector_key], [definition], &[definition | &1])
+          Map.update(acc, selector.(definition), [definition], &[definition | &1])
         end)
         |> Map.new(fn {selector, definitions} -> {selector, Enum.reverse(definitions)} end)
 
-      {type, index}
+      {selector_type, index}
     end)
   end
 
@@ -414,6 +423,7 @@ defmodule AttestoMCP.Server.Registry do
     with :ok <- definition_size(definition, opts),
          :ok <- valid_identity(type, identity),
          {:ok, definition} <- map_definition(definition),
+         :ok <- known_keys(type, definition),
          {:ok, value} <- defaults(type, identity, definition),
          value =
            Map.update(value, :description, "", fn value ->
@@ -449,6 +459,25 @@ defmodule AttestoMCP.Server.Registry do
     do: canonical_definition_map(definition)
 
   defp map_definition(_), do: {:error, {:invalid_definition, :not_a_map}}
+
+  # A misspelled `required_scopes` or `authorize` must not register an open
+  # definition. Older types keep accepting unknown keys for compatibility.
+  @common_keys ~w(name description annotations required_scopes alternative_scope_sets authorize handler)
+  @known_keys %{
+    event: @common_keys ++ ~w(title _meta delivery input_schema payload_schema),
+    method: @common_keys ++ ~w(extension params_schema)
+  }
+
+  defp known_keys(type, definition) when is_map_key(@known_keys, type) do
+    known = Map.fetch!(@known_keys, type)
+
+    case Enum.find(Map.keys(definition), &(to_string(&1) not in known)) do
+      nil -> :ok
+      key -> {:error, {:invalid_definition, {:unknown_key, to_string(key)}}}
+    end
+  end
+
+  defp known_keys(_type, _definition), do: :ok
 
   defp canonical_definition_map(entries) do
     Enum.reduce_while(entries, {:ok, %{}}, fn {key, value}, {:ok, acc} ->
