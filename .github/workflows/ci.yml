@@ -55,18 +55,18 @@ jobs:
         run: |
           openssl version -a | head -3 || true
           erl -noshell -eval '_ = application:load(crypto), {ok, Vsn} = application:get_key(crypto, vsn), io:format("OTP ~s, crypto ~s, ~p~n", [erlang:system_info(otp_release), Vsn, crypto:info_lib()]), halt().'
-      - name: Pin the package test graph to Attesto 2.40.0 and AttestoMCP 2.16.0
+      - name: Pin the package test graph to Attesto 2.41.0 and AttestoMCP 2.17.0
         run: |
-          sed -i 's/>= 2.40.0 and < 3.0.0/== 2.40.0/' mix.exs
-          sed -i 's/>= 2.16.0 and < 3.0.0/== 2.16.0/' mix.exs
-          grep -q '{:attesto, "== 2.40.0"}' mix.exs
-          grep -q '{:attesto_mcp, "== 2.16.0"}' mix.exs
+          sed -i 's/>= 2.41.0 and < 3.0.0/== 2.41.0/' mix.exs
+          sed -i 's/>= 2.17.0 and < 3.0.0/== 2.17.0/' mix.exs
+          grep -q '{:attesto, "== 2.41.0"}' mix.exs
+          grep -q '{:attesto_mcp, "== 2.17.0"}' mix.exs
           mix deps.unlock attesto_mcp attesto
           mix deps.get
       - name: Verify and exercise the retained minimum
         run: |
           mix run --no-start -e '
-            for {app, expected} <- [attesto: "2.40.0", attesto_mcp: "2.16.0"] do
+            for {app, expected} <- [attesto: "2.41.0", attesto_mcp: "2.17.0"] do
               actual = Application.spec(app, :vsn) |> to_string()
               unless actual == expected,
                 do: raise("expected #{app} #{expected}, resolved #{actual}")
@@ -93,8 +93,8 @@ jobs:
           mix deps.get
           mix run --no-start -e '
             expected = [
-              attesto: ">= 2.40.0 and < 3.0.0",
-              attesto_mcp: ">= 2.16.0 and < 3.0.0"
+              attesto: ">= 2.41.0 and < 3.0.0",
+              attesto_mcp: ">= 2.17.0 and < 3.0.0"
             ]
             Enum.each(expected, fn {app, requirement} ->
               actual = Application.spec(app, :vsn) |> to_string()
@@ -112,9 +112,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: validate lowercase immutable coordinated refs
         env:
-          ATTESTO_REF: d4064ea82dd2a980105249156ff917648d6f3c62
+          ATTESTO_REF: 0210a5c66138644313a031ba04f5d5f7239d46dd
           ATTESTO_PHOENIX_REF: 3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b
-          ATTESTO_MCP_REF: e72108001619697e6e80771d21d7b050d46dcb7f
+          ATTESTO_MCP_REF: bff3b695fc55e8a064fccb01e23e70fb69bbbe00
         run: |
           for ref in "$ATTESTO_REF" "$ATTESTO_PHOENIX_REF" "$ATTESTO_MCP_REF"; do
             if ! grep -Eq '^[0-9a-f]{40}$' <<<"$ref"; then
@@ -125,7 +125,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto
-          ref: d4064ea82dd2a980105249156ff917648d6f3c62
+          ref: 0210a5c66138644313a031ba04f5d5f7239d46dd
           path: coordinated/attesto
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,14 +137,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_mcp
-          ref: e72108001619697e6e80771d21d7b050d46dcb7f
+          ref: bff3b695fc55e8a064fccb01e23e70fb69bbbe00
           path: coordinated/attesto_mcp
           persist-credentials: false
       - name: verify coordinated checkout commits
         env:
-          ATTESTO_REF: d4064ea82dd2a980105249156ff917648d6f3c62
+          ATTESTO_REF: 0210a5c66138644313a031ba04f5d5f7239d46dd
           ATTESTO_PHOENIX_REF: 3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b
-          ATTESTO_MCP_REF: e72108001619697e6e80771d21d7b050d46dcb7f
+          ATTESTO_MCP_REF: bff3b695fc55e8a064fccb01e23e70fb69bbbe00
         run: |
           test "$(git -C coordinated/attesto rev-parse HEAD)" = "$ATTESTO_REF"
           test "$(git -C coordinated/attesto_phoenix rev-parse HEAD)" = \
@@ -165,9 +165,9 @@ jobs:
           ATTESTO_MCP_SOURCE_PATH: ${{ github.workspace }}/coordinated/attesto_mcp
           ATTESTO_SOURCE_PATH: ${{ github.workspace }}/coordinated/attesto
           ATTESTO_PHOENIX_SOURCE_PATH: ${{ github.workspace }}/coordinated/attesto_phoenix
-          ATTESTO_REF: d4064ea82dd2a980105249156ff917648d6f3c62
+          ATTESTO_REF: 0210a5c66138644313a031ba04f5d5f7239d46dd
           ATTESTO_PHOENIX_REF: 3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b
-          ATTESTO_MCP_REF: e72108001619697e6e80771d21d7b050d46dcb7f
+          ATTESTO_MCP_REF: bff3b695fc55e8a064fccb01e23e70fb69bbbe00
         run: scripts/check_installer_coordinated.sh
 
   verify:
@@ -221,8 +221,8 @@ jobs:
         run: |
           mix run --no-start -e '
             expected = [
-              attesto: ">= 2.40.0 and < 3.0.0",
-              attesto_mcp: ">= 2.16.0 and < 3.0.0"
+              attesto: ">= 2.41.0 and < 3.0.0",
+              attesto_mcp: ">= 2.17.0 and < 3.0.0"
             ]
             Enum.each(expected, fn {app, requirement} ->
               actual = Application.spec(app, :vsn) |> to_string()
@@ -400,8 +400,8 @@ jobs:
         run: |
           mix run --no-start -e '
             expected = [
-              attesto: ">= 2.40.0 and < 3.0.0",
-              attesto_mcp: ">= 2.16.0 and < 3.0.0"
+              attesto: ">= 2.41.0 and < 3.0.0",
+              attesto_mcp: ">= 2.17.0 and < 3.0.0"
             ]
             Enum.each(expected, fn {app, requirement} ->
               actual = Application.spec(app, :vsn) |> to_string()
@@ -459,7 +459,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto
-          ref: d4064ea82dd2a980105249156ff917648d6f3c62
+          ref: 0210a5c66138644313a031ba04f5d5f7239d46dd
           path: coordinated/attesto
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -477,19 +477,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_mcp
-          ref: e72108001619697e6e80771d21d7b050d46dcb7f
+          ref: bff3b695fc55e8a064fccb01e23e70fb69bbbe00
           path: coordinated/attesto_mcp
           persist-credentials: false
       - name: verify coordinated OAuth source commits
         run: |
           test "$(git -C coordinated/attesto rev-parse HEAD)" = \
-            "d4064ea82dd2a980105249156ff917648d6f3c62"
+            "0210a5c66138644313a031ba04f5d5f7239d46dd"
           test "$(git -C coordinated/attesto_client rev-parse HEAD)" = \
             "9eedce4d11437b05dfc92ef9e2af68d2e44209aa"
           test "$(git -C coordinated/attesto_phoenix rev-parse HEAD)" = \
             "3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b"
           test "$(git -C coordinated/attesto_mcp rev-parse HEAD)" = \
-            "e72108001619697e6e80771d21d7b050d46dcb7f"
+            "bff3b695fc55e8a064fccb01e23e70fb69bbbe00"
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: "1.20.5"

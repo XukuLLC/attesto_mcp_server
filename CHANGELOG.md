@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.21.0] - 2026-12-23
 
 ### Added
 
@@ -28,6 +28,16 @@
   subscription at the same cursor until the handler stops returning it, and the
   client's `invalid_event_result` error did not say which event it was.
 - `AttestoMCP.Server.Test.list_events/2` and `poll_event/4`.
+
+### Changed
+
+- Requires `attesto >= 2.41.0 and < 3.0.0` (was `>= 2.40.0`) and
+  `attesto_mcp >= 2.17.0 and < 3.0.0` (was `>= 2.16.0`). Both halt a refusal
+  rendered through a host `:send_error` hook that does not halt it itself.
+- The installer accepts attesto_phoenix 6.x and requires
+  `attesto_phoenix >= 5.6.1 and < 7.0.0` (was `>= 5.5.0 and < 6.0.0`). It keeps
+  the upper bound of an existing requirement, so a host on `~> 5.0` stays on
+  5.x. New installs resolve 6.x.
 
 ### Documentation
 

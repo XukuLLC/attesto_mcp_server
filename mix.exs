@@ -1,7 +1,7 @@
 defmodule AttestoMCP.Server.MixProject do
   use Mix.Project
 
-  @version "3.20.0"
+  @version "3.21.0"
   @source_url "https://github.com/XukuLLC/attesto_mcp_server"
 
   def project do
@@ -79,7 +79,7 @@ defmodule AttestoMCP.Server.MixProject do
          not release_task?() do
       {:attesto, path: local_path, override: true}
     else
-      {:attesto, ">= 2.40.0 and < 3.0.0"}
+      {:attesto, ">= 2.41.0 and < 3.0.0"}
     end
   end
 
@@ -114,7 +114,7 @@ defmodule AttestoMCP.Server.MixProject do
     end
   end
 
-  defp hex_attesto_mcp_dep, do: {:attesto_mcp, ">= 2.16.0 and < 3.0.0"}
+  defp hex_attesto_mcp_dep, do: {:attesto_mcp, ">= 2.17.0 and < 3.0.0"}
 
   defp source_checkout?(path) when is_binary(path) do
     marker = Path.join(path, ".git")

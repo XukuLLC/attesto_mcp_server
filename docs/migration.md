@@ -1,6 +1,12 @@
 # Migration runbook
 
-## Unreleased: webhook delivery for MCP Events
+## 3.21 dependency floors and webhook delivery for MCP Events
+
+Version 3.21 requires `attesto >= 2.41.0 and < 3.0.0` and
+`attesto_mcp >= 2.17.0 and < 3.0.0`. The installer requires
+`attesto_phoenix >= 5.6.1 and < 7.0.0` and does not move a host pinned to 5.x to
+6.x. Before you upgrade attesto_phoenix to 6.0, read its
+[upgrade guide](https://hexdocs.pm/attesto_phoenix/upgrade_6_0.html).
 
 Webhook delivery is off until you pass `:event_webhooks` to the server and offer
 `:webhook` on an event type. Without them no migration is needed and existing
