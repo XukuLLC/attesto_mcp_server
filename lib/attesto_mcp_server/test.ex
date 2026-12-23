@@ -29,6 +29,7 @@ defmodule AttestoMCP.Server.Test do
         %{"name" => "topic", "value" => "rel"})
       AttestoMCP.Server.Test.discover(MyApp.MCP)
       AttestoMCP.Server.Test.list_tools(MyApp.MCP, cursor: next_cursor)
+      AttestoMCP.Server.Test.poll_event(MyApp.MCP, "incident.created", %{}, cursor: cursor)
 
   `request/4` sends any other method through the same builder. For MCP Apps,
   `app_client/0` supplies client options and `read_app!/3` follows a tool's
@@ -61,7 +62,8 @@ defmodule AttestoMCP.Server.Test do
     * `:timeout`: a positive request timeout in milliseconds, still capped by
       the server's `:max_request_timeout`.
 
-  List helpers also accept `:cursor`, and `complete/4` accepts
+  List helpers also accept `:cursor`, `poll_event/4` accepts `:cursor`,
+  `:max_age_ms` and `:max_events`, and `complete/4` accepts
   `:completion_context` (the request's `context` member).
 
   Single-request helpers return protocol failures, including denied definitions,
@@ -113,6 +115,8 @@ defmodule AttestoMCP.Server.Test do
           | {:input_responses, map()}
           | {:cursor, String.t()}
           | {:completion_context, map()}
+          | {:max_age_ms, non_neg_integer()}
+          | {:max_events, pos_integer()}
           | {:timeout, pos_integer()}
 
   @doc """
@@ -277,8 +281,7 @@ defmodule AttestoMCP.Server.Test do
   def discover(server, opts \\ []) do
     opts = options!(opts, @common_options)
 
-    if Keyword.get(opts, :protocol_version, @modern) != @modern,
-      do: raise(ArgumentError, "server/discover is defined only for #{@modern}")
+    modern_only!(opts, "server/discover")
 
     send_request(server, "server/discover", %{}, opts, [])
   end
@@ -303,9 +306,7 @@ defmodule AttestoMCP.Server.Test do
   @doc "Lists one page of MCP Skills."
   @spec list_skills(AttestoMCP.Server.API.server(), [option()]) :: map()
   def list_skills(server, opts \\ []) do
-    if Keyword.get(opts, :protocol_version, @modern) != @modern,
-      do: raise(ArgumentError, "skills/list is defined only for #{@modern}")
-
+    modern_only!(opts, "skills/list")
     list(server, "skills/list", opts)
   end
 
@@ -314,10 +315,50 @@ defmodule AttestoMCP.Server.Test do
   def get_skill(server, uri, opts \\ []) when is_binary(uri) do
     opts = options!(opts, @common_options)
 
-    if Keyword.get(opts, :protocol_version, @modern) != @modern,
-      do: raise(ArgumentError, "skills/get is defined only for #{@modern}")
-
+    modern_only!(opts, "skills/get")
     send_request(server, "skills/get", %{"uri" => uri}, opts, [])
+  end
+
+  @doc "Lists one page of MCP Events event types."
+  @spec list_events(AttestoMCP.Server.API.server(), [option()]) :: map()
+  def list_events(server, opts \\ []) do
+    modern_only!(opts, "events/list")
+    list(server, "events/list", opts)
+  end
+
+  @doc """
+  Polls one event type for the events after `:cursor`.
+
+      %{"result" => %{"cursor" => cursor}} =
+        poll_event(server, "incident.created", %{}, scopes: scopes)
+
+      # ... create an incident ...
+
+      %{"result" => %{"events" => [event]}} =
+        poll_event(server, "incident.created", %{}, scopes: scopes, cursor: cursor)
+
+  Without `:cursor` the poll starts from now and returns no events. The other
+  delivery modes run the same handler, but only for event types that offer
+  `:poll` can this helper reach it.
+  """
+  @spec poll_event(AttestoMCP.Server.API.server(), String.t(), map(), [option()]) :: map()
+  def poll_event(server, name, arguments \\ %{}, opts \\ []) do
+    unless is_binary(name) and name != "" and is_map(arguments) do
+      raise ArgumentError, "event name must be a non-empty string and arguments must be a map"
+    end
+
+    {cursor, opts} = pop_option(opts, :cursor)
+    {max_age_ms, opts} = pop_option(opts, :max_age_ms)
+    {max_events, opts} = pop_option(opts, :max_events)
+    modern_only!(opts, "events/poll")
+
+    params =
+      %{"name" => name, "arguments" => arguments}
+      |> maybe_put("cursor", cursor)
+      |> maybe_put("maxAgeMs", max_age_ms)
+      |> maybe_put("maxEvents", max_events)
+
+    send_request(server, "events/poll", params, opts, [])
   end
 
   @doc """
@@ -338,6 +379,11 @@ defmodule AttestoMCP.Server.Test do
     end
 
     send_request(server, method, params, opts, @retry_options)
+  end
+
+  defp modern_only!(opts, method) do
+    if Keyword.get(opts, :protocol_version, @modern) != @modern,
+      do: raise(ArgumentError, "#{method} is defined only for #{@modern}")
   end
 
   defp list(server, method, opts) do

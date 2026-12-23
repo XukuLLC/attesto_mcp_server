@@ -19,6 +19,22 @@ The coordinated source installer gate (`scripts/check_installer_coordinated.sh`
 against sibling `attesto`, `attesto_phoenix`, and `attesto_mcp` checkouts) also
 passed on 2026-11-14.
 
+## MCP Events
+
+The pinned official runner does not score the MCP Events extension. The
+repository's own tests cover it, including webhook delivery to a local TLS
+receiver that checks signatures without using the server's signing code. They
+are not a conformance score.
+
+Webhook delivery differs from the extension draft in these places:
+
+- `webhook-id` is the `eventId` by default, where the draft asks for a random
+  value. Receivers in use reject a delivery where the two differ.
+  `webhook_id: :random` follows the draft.
+- `events/unsubscribe` succeeds when there is no such subscription, so a client
+  can repeat it. The draft's error table lists `NotFound`.
+- `Retry-After` is honored in seconds, not as a date.
+
 ## Release snapshot (2026-11-04)
 
 - release commit: `7590405f5375c15d90d30a3164d894ba45b0a727`

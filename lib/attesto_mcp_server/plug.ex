@@ -1634,9 +1634,19 @@ defmodule AttestoMCP.Server.Plug do
 
     category =
       cond do
-        method in ["completion/complete"] -> :completion
-        method in ["subscriptions/listen", "events/stream"] -> :subscriptions
-        true -> :calls
+        method in ["completion/complete"] ->
+          :completion
+
+        method in [
+          "subscriptions/listen",
+          "events/stream",
+          "events/subscribe",
+          "events/unsubscribe"
+        ] ->
+          :subscriptions
+
+        true ->
+          :calls
       end
 
     rate_limit_transport(conn, state, category)
@@ -3226,7 +3236,7 @@ defmodule AttestoMCP.Server.Plug do
          context,
          definition_authorizer
        )
-       when method in ["events/poll", "events/stream"] do
+       when method in ["events/poll", "events/stream", "events/subscribe", "events/unsubscribe"] do
     case Server.event_definition(server, params["name"], context, definition_authorizer) do
       {:ok, event} -> collect_runtime_header_declarations(event.input_schema, [])
       :error -> []
@@ -3326,7 +3336,14 @@ defmodule AttestoMCP.Server.Plug do
   # Mcp-Name mirrors the body field the method acts on, so an intermediary
   # that routes or authorizes on the header sees the target that is used.
   defp request_name(%{params: params, method: method})
-       when method in ["tools/call", "prompts/get", "events/poll", "events/stream"],
+       when method in [
+              "tools/call",
+              "prompts/get",
+              "events/poll",
+              "events/stream",
+              "events/subscribe",
+              "events/unsubscribe"
+            ],
        do: params["name"]
 
   defp request_name(%{params: params, method: "resources/read"}), do: params["uri"]

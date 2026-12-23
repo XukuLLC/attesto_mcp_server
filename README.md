@@ -88,10 +88,10 @@ The [CHANGELOG](CHANGELOG.md) has the full 3.0 entry.
 
 Run this inside the Phoenix child application—not an umbrella root—with
 Igniter available and `attesto_phoenix` declared directly from Hex at a
-version compatible with `>= 5.5.0 and < 6.0.0`:
+version compatible with `>= 5.6.1 and < 7.0.0`:
 
 ```sh
-mix igniter.install attesto_mcp_server@3.20.0 --base-url https://mcp.example.com
+mix igniter.install attesto_mcp_server@3.21.0 --base-url https://mcp.example.com
 ```
 
 `--base-url` is the externally reachable HTTPS origin, without `/mcp`; the
@@ -457,13 +457,13 @@ Non-Phoenix Plug hosts can add the package directly:
 
 ```elixir
 def deps do
-  [{:attesto_mcp_server, "~> 3.20"}]
+  [{:attesto_mcp_server, "~> 3.21"}]
 end
 ```
 
 Supervise `AttestoMCP.Server`, register definitions through
 `AttestoMCP.Server.API`, and mount `AttestoMCP.Server.Plug` directly. The
-[`examples/bandit.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.20.0/examples/bandit.exs) program demonstrates direct server
+[`examples/bandit.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.21.0/examples/bandit.exs) program demonstrates direct server
 startup, registration, and the protected Plug; the [usage guide](docs/usage.md)
 documents the transport and authentication options. Router and supervision
 wiring remain specific to the host. It also includes a
@@ -474,7 +474,7 @@ The production library depends on Plug rather than a particular HTTP server.
 Bandit is the documented development/test adapter. The loopback example returns
 401 until given a valid credential. The stdio adapter is available through
 `AttestoMCP.Server.Stdio.run/2` and
-[`examples/stdio.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.20.0/examples/stdio.exs).
+[`examples/stdio.exs`](https://github.com/XukuLLC/attesto_mcp_server/blob/v3.21.0/examples/stdio.exs).
 
 ## Add features as needed
 
@@ -489,7 +489,7 @@ can be added independently when the application needs them:
 | Receive application metadata alongside validated identity | `context.request_meta` | [Request metadata](docs/usage.md#request-metadata) |
 | Publish server identity and schema dialects | `server_icons`, `export_schema_dialect` | [Identity](docs/usage.md#server-identity-and-icons), [dialects](docs/usage.md#json-schema-dialects) |
 | Set bounded freshness hints for modern clients | `cache_policy` and resource `cache:` | [Cache hints](docs/usage.md#cache-hints) |
-| Tell clients about changes in your application | MCP Events, by polling or over a stream (beta) | [Events](docs/usage.md#serving-mcp-events) |
+| Tell clients about changes in your application | MCP Events, by polling, over a stream or by webhook (beta) | [Events](docs/usage.md#serving-mcp-events) |
 | Serve request methods of your own MCP extension | `register_method/3` with required scopes | [Extension methods](docs/usage.md#extension-methods) |
 | Ask for user input or approvals, or stream updates | Multi-round requests, URL elicitation, subscriptions | [Interactive requests](docs/usage.md#modern-subscriptions-and-interactive-requests) |
 | Operate across restarts or several nodes | Durable stores, routing, and shared signing secrets | [Sessions and startup](docs/usage.md#atomic-startup-telemetry-and-durable-sessions) |

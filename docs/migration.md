@@ -1,5 +1,34 @@
 # Migration runbook
 
+## 3.21 dependency floors and webhook delivery for MCP Events
+
+Version 3.21 requires `attesto >= 2.41.0 and < 3.0.0` and
+`attesto_mcp >= 2.17.0 and < 3.0.0`. The installer requires
+`attesto_phoenix >= 5.6.1 and < 7.0.0` and does not move a host pinned to 5.x to
+6.x. Before you upgrade attesto_phoenix to 6.0, read its
+[upgrade guide](https://hexdocs.pm/attesto_phoenix/upgrade_6_0.html).
+
+Webhook delivery is off until you pass `:event_webhooks` to the server and offer
+`:webhook` on an event type. Without them no migration is needed and existing
+event types work as before. To turn it on:
+
+1. Generate and run the table's migration. It only adds a table, so nodes on
+   the previous version keep working:
+
+   ```bash
+   mix attesto_mcp_server.gen.migration --repo MyApp.Repo --event-subscriptions
+   mix ecto.migrate
+   ```
+
+2. Add `{:mint, ">= 1.12.1 and < 2.0.0"}` and a 32-byte encryption key.
+3. Deploy `:event_webhooks` and add `:webhook` to the `:delivery` of your event
+   types. During the deploy a client may reach a node that does not offer it yet
+   and get `Unsupported`. Such nodes leave existing subscriptions alone.
+
+To turn it off, remove `:webhook` from the event types and restart. Remaining
+subscriptions are not delivered; drop the table when no node uses it. See
+[webhook delivery](usage.md#webhook-delivery).
+
 ## 3.20 Plug 1.21 and opt-in extensions
 
 Version 3.20 requires `plug >= 1.21.0 and < 2.0.0`. Plug 1.21.0 lowers defaults
@@ -11,8 +40,20 @@ that affect the rest of your application:
   8 MB by default. If you set only `:length`, Plug uses it for both and logs a
   warning.
 
-Set `:length` and `:file_length` in your endpoint if you accept larger
-requests. MCP requests are not affected; they use `max_body_bytes`.
+If you accept larger requests, set the limits per parser:
+
+```elixir
+plug Plug.Parsers,
+  parsers: [
+    :urlencoded,
+    {:multipart, length: 1_000_000, file_length: 20_000_000},
+    {:json, length: 8_000_000}
+  ],
+  json_decoder: Phoenix.json_library()
+```
+
+A `:length` beside `:parsers` applies to every parser, so it also raises the
+limit for urlencoded bodies, which was 1 MB before and still is. MCP requests are not affected; they use `max_body_bytes`.
 
 A static resource now also answers for other spellings of its URI that used to
 reach a matching template. Callers who may read the static resource get its

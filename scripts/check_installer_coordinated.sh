@@ -305,9 +305,9 @@ digest_tree() {
   mix deps.get
   mix run --no-start -e '
     expected = [
-      {:attesto, ">= 2.40.0 and < 3.0.0"},
-      {:attesto_mcp, ">= 2.16.0 and < 3.0.0"},
-      {:attesto_phoenix, ">= 5.5.0 and < 6.0.0"}
+      {:attesto, ">= 2.41.0 and < 3.0.0"},
+      {:attesto_mcp, ">= 2.17.0 and < 3.0.0"},
+      {:attesto_phoenix, ">= 5.6.1 and < 7.0.0"}
     ]
 
     for {app, requirement} <- expected do

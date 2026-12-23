@@ -1,5 +1,55 @@
 # Changelog
 
+## [3.21.0] - 2026-12-23
+
+### Added
+
+- Webhook delivery for [MCP Events](https://github.com/modelcontextprotocol/ext-events)
+  (`events/subscribe` and `events/unsubscribe`). It is off until you set the
+  `:event_webhooks` server option and add `:webhook` to an event type's
+  `:delivery`. The event type's existing handler supplies the events. Deliveries
+  are signed as described by Standard Webhooks, endpoints are verified before
+  the first delivery, and callback URLs may only reach public addresses. It
+  requires the optional `mint` dependency. See
+  [Webhook delivery](docs/usage.md#webhook-delivery).
+- `AttestoMCP.Server.EventSubscriptionStore`, a behaviour with a PostgreSQL store
+  that encrypts signing secrets and an in-memory store for one node.
+- `mix attesto_mcp_server.gen.migration --event-subscriptions` generates the
+  table for the PostgreSQL store. Without the option the task writes the same
+  files as before.
+- `scope_map` and `scope_policy` accept `events/subscribe` and
+  `events/unsubscribe`, and `rate_limits` accepts `webhook_verifications`.
+- `event_webhook/subscription`, `event_webhook/verification` and
+  `event_webhook/delivery` telemetry events.
+- Event handler requests have `:opening`, which is `true` on the run that opens a
+  subscription. A host can use it to record subscriptions rather than runs.
+- `[:attesto_mcp_server, :event, :invalid_result]` telemetry names the event that
+  made the server refuse a handler's batch and why. Such an event holds its
+  subscription at the same cursor until the handler stops returning it, and the
+  client's `invalid_event_result` error did not say which event it was.
+- `AttestoMCP.Server.Test.list_events/2` and `poll_event/4`.
+
+### Changed
+
+- Requires `attesto >= 2.41.0 and < 3.0.0` (was `>= 2.40.0`) and
+  `attesto_mcp >= 2.17.0 and < 3.0.0` (was `>= 2.16.0`). Both halt a refusal
+  rendered through a host `:send_error` hook that does not halt it itself.
+- The installer accepts attesto_phoenix 6.x and requires
+  `attesto_phoenix >= 5.6.1 and < 7.0.0` (was `>= 5.5.0 and < 6.0.0`). It keeps
+  the upper bound of an existing requirement, so a host on `~> 5.0` stays on
+  5.x. New installs resolve 6.x.
+
+### Documentation
+
+- The Events guide suggested an increasing table key as a cursor. With
+  concurrent writers that loses events: a row can commit after one with a higher
+  key that a reader has already passed. If you followed it, see
+  [cursors from a database table](docs/usage.md#cursors-from-a-database-table)
+  for two safe patterns.
+- `register_event/3` states the 256-byte limit on `:event_id`.
+- How a handler answers a cursor it cannot use and returns an error the client
+  can read, and how to raise Plug 1.21's body limits per parser.
+
 ## [3.20.0] - 2026-12-23
 
 ### Added

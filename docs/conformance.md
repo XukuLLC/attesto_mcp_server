@@ -14,6 +14,10 @@ The root record covers the current 3.7.0 official runner verification (`2026-07-
 `2025-11-25`: 30/30 scored, 3 passed / 0 failed unscored, 80/0 raw assertions)
 alongside the frozen release-snapshot fingerprint identified there.
 
+MCP Events, including webhook delivery, is covered by this repository's tests and
+not by the official runner. The root record lists where webhook delivery differs
+from the extension draft.
+
 `fixtures/oauth_host` separately exercises OAuth discovery, authorization code
 and PKCE, client token acquisition, ID-token verification, and authenticated MCP
 requests through the coordinated Attesto packages. Run it with

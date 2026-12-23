@@ -2,14 +2,14 @@
 
 ## Declared dependency floors
 
-These are the direct requirements in the 3.20.0 Hex package. The archive
+These are the direct requirements in the 3.21.0 Hex package. The archive
 omits `mix.lock`, so generate a release SBOM from the dependency graph
 resolved for your build.
 
 | Component | Declared range | License policy | Production path |
 |---|---:|---|---|
-| attesto | `>= 2.40.0 and < 3.0.0` | MIT | direct; attesto_mcp |
-| attesto_mcp | `>= 2.16.0 and < 3.0.0` | MIT | direct |
+| attesto | `>= 2.41.0 and < 3.0.0` | MIT | direct; attesto_mcp |
+| attesto_mcp | `>= 2.17.0 and < 3.0.0` | MIT | direct |
 | jose | `>= 1.11.13 and < 2.0.0` | MIT | direct |
 | plug | `>= 1.21.0 and < 2.0.0` | Apache-2.0 | direct |
 | jason | `>= 1.4.1 and < 2.0.0` | Apache-2.0 | direct |

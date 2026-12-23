@@ -72,6 +72,7 @@ defmodule OAuthHost do
         resource_indicators: [allowed_resources: [resource, other_resource]],
         load_client: fn id -> load_client(registry, id, client) end,
         verify_client_secret: fn _client, _secret -> false end,
+        verify_dummy_client_secret: fn _secret -> false end,
         client_id: &client_id/1,
         client_public?: fn _ -> true end,
         client_native?: &(not registered?(&1)),

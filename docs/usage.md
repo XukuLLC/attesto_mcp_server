@@ -195,7 +195,7 @@ table. Review the generated notice and host migration status before enabling
 CIMD.
 
 This path supports direct public-Hex `attesto_phoenix` requirements that
-overlap `>= 5.5.0 and < 6.0.0` and Req requirements that overlap
+overlap `>= 5.6.1 and < 7.0.0` and Req requirements that overlap
 `>= 0.6.1 and < 1.0.0`. Existing stable requirements are narrowed to their
 intersection, which must contain at least one stable release; pre-release-only
 matches are intentionally rejected. The task accepts only the public packages
@@ -500,7 +500,7 @@ dependency:
 ```elixir
 defp deps do
   [
-    {:attesto_mcp_server, "~> 3.20"},
+    {:attesto_mcp_server, "~> 3.21"},
     {:bandit, ">= 1.16.0 and < 2.0.0"}
   ]
 end
@@ -629,7 +629,7 @@ request exactly the hint receive only the method's minimum. On a server that
 filters listings by scope, they cannot see hidden tools and receive no
 `403 insufficient_scope` for them to trigger step-up authorization.
 
-The package requires `attesto_mcp >= 2.16.0 and < 3.0.0` and calls the public
+The package requires `attesto_mcp >= 2.17.0 and < 3.0.0` and calls the public
 `ProtectResource.prepare/1`, `authenticate/2`, and `authorize/3` contract
 directly. It shares the Origin check with
 `AttestoMCP.Plug.Authenticate.origin_allowed?/2`.
@@ -1251,7 +1251,8 @@ The map accepts only the request methods implemented by this release:
 `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`,
 `resources/subscribe`, `resources/unsubscribe`, `prompts/list`, `prompts/get`,
 `completion/complete`, `subscriptions/listen`, `skills/list`, `skills/get`,
-`events/list`, `events/poll`, and `events/stream`. Notification names, task
+`events/list`, `events/poll`, `events/stream`, `events/subscribe`, and
+`events/unsubscribe`. Notification names, task
 methods, and atom keys are rejected. So are
 [extension methods](#extension-methods), whose scopes come from their
 registration. Each method
@@ -1335,9 +1336,12 @@ occurrence of each URI. Invalid or over-limit session-bound changes do not refre
 the session idle deadline.
 
 `rate_limits` is an optional map of bounded token buckets for `calls`,
-`completion`, `subscriptions`, `auth_checks`, and `auth_failures`; each entry is
+`completion`, `subscriptions`, `auth_checks`, `auth_failures`, and
+`webhook_verifications`; each entry is
 `%{burst: positive_integer, window_ms: positive_integer}`. Defaults are
-600/60s, 300/60s, 100/60s, 1,024/60s, and 120/60s respectively.
+600/60s, 300/60s, 100/60s, 1,024/60s, 120/60s, and 60/60s respectively.
+`webhook_verifications` limits [webhook endpoint checks](#webhook-delivery) per
+destination host, across all callers.
 `auth_checks` is a refundable concurrent-verification bound: its token is
 returned after either success or failure. `auth_failures` records only failed
 authentication and is checked before signature verification. A request that
@@ -2290,10 +2294,11 @@ some clients decline dynamic skills.
 ### Serving MCP Events
 
 [MCP Events](https://github.com/modelcontextprotocol/ext-events) lets a client
-learn about changes in your application, such as a new incident, by polling or
-over an open stream. The extension is in beta and may still change. The server
-implements poll and push delivery for `2026-07-28`; webhook delivery is not
-supported, and `events/subscribe` returns `-32026` (`Unsupported`).
+learn about changes in your application, such as a new incident, by polling,
+over an open stream, or by receiving a webhook. The extension is in beta and may
+still change. The server implements it for `2026-07-28`. Poll and push work
+without configuration; [webhook delivery](#webhook-delivery) is off until you
+configure it.
 
 Register an event type to turn the extension on:
 
@@ -2314,7 +2319,7 @@ Register an event type to turn the extension on:
 })
 ```
 
-One handler serves both modes. It returns the events after a cursor:
+One handler serves every mode. It returns the events after a cursor:
 
 ```elixir
 def events(%{arguments: arguments} = request, context) do
@@ -2342,16 +2347,134 @@ end
 ```
 
 - The server keeps no event history. The source must be able to read events
-  after a cursor, for example from a table with an increasing key. Every result
-  needs a cursor.
+  after a cursor. An increasing database key alone is not a safe cursor when
+  several transactions write; see [below](#cursors-from-a-database-table).
+- Every result needs a cursor, though the protocol allows `null` for sources
+  that cannot replay. If your source keeps its events only in memory, return a
+  position in that memory, and treat positions from before a restart as cursors
+  you cannot use.
 - A `nil` cursor means "start from now". Return the current position and no
   events. Check access first: this is how most subscriptions start.
 - The request also has `:max_age_ms` (or `nil`) and `:mode`. When
   `:max_age_ms` or your own retention skips events, return `truncated: true`.
+  `:mode` is `:poll`, `:push` or `:webhook`.
+- Clients can send any string as a cursor. For one you cannot use, because it is
+  malformed or is ahead of your data after a restore, return the current position
+  with no events and `truncated: true`. The client then knows it may have missed
+  events and continues from there. Do not return an error, and do not read on
+  from a position that is ahead: new events up to it would be skipped silently.
+- `{:error, :forbidden}` refuses the subscription. For any other failure the
+  client may read, return `{:error, AttestoMCP.Server.Result.error("Incident
+  feed is offline", "feed_offline")}`. Every other reason, including
+  `{:error, "text"}`, becomes a generic internal error so that private details
+  do not leak. An error on an open stream is sent to the client and the handler
+  runs again. A webhook client is not told; the run is repeated.
 - Use the source's stable ID as `:event_id`. Delivery is at least once, and
   clients deduplicate on it. Give each event its own `:cursor` when you can, so
   a client that disconnects in the middle of a batch repeats fewer events.
-- A run returns at most 100 events.
+- A run returns at most 100 events. An `:event_id` is at most 256 bytes, and a
+  cursor at most 4,096.
+
+**Invalid results.** The server checks every batch, and one invalid event refuses
+all of it, because skipping the event would lose it without anyone knowing. The
+cursor does not move, so the next run meets the same event: polls keep failing, a
+push stream sends an error every five seconds, and a webhook delivers nothing
+more. Attach a handler to the telemetry event that says which event it was:
+
+```elixir
+:telemetry.attach(
+  "mcp-invalid-events",
+  [:attesto_mcp_server, :event, :invalid_result],
+  fn _event, _measurements, metadata, _config ->
+    metadata = Map.take(metadata, [:primitive_identity, :reason, :event_id, :detail])
+    Logger.error("invalid MCP event: " <> inspect(metadata))
+  end,
+  nil
+)
+```
+
+`:primitive_identity` is the event type. `:reason` is one of
+`:event_id_invalid`, `:event_timestamp_invalid`, `:event_cursor_invalid`,
+`:event_meta_invalid`, `:event_data_invalid`, `:payload_schema_mismatch` and
+`:event_invalid` for one event, and `:batch_invalid`, `:events_invalid`,
+`:too_many_events`, `:events_without_cursor`, `:batch_cursor_invalid`,
+`:truncated_invalid`, `:has_more_invalid` and `:next_poll_ms_invalid` for the
+batch. `:event_id` is the ID your handler gave the event, and for
+`:payload_schema_mismatch` `:detail` lists the failing fields without their
+values, such as `/id: type`. Correct the data or the schema, or leave the event
+out and return `truncated: true` so that clients know.
+
+**Auditing subscriptions.** `:opening` in the request is `true` on the run that
+opens a subscription, and `false` on the later runs of that stream or webhook:
+
+```elixir
+def events(%{opening: true} = request, context) do
+  MyApp.Audit.subscribed(context.principal, request.arguments, request.mode)
+  # ...
+end
+```
+
+- A push client opens a new stream whenever it reconnects, at least every
+  `subscription_timeout`. With a `nil` cursor it starts a subscription; with a
+  saved cursor it resumes one.
+- For a webhook, refreshing an existing subscription does not run the handler
+  with `:opening`. The run comes before the endpoint is checked, so the
+  subscription can still be refused after it.
+- A poll is `:opening` only when its cursor is `nil`. The server keeps no state
+  between polls, so it cannot tell a client that resumes from a saved cursor
+  from one that never stopped.
+
+For exactly one entry per subscription, insert the entry under a unique key,
+such as the principal, event type and arguments, and ignore conflicts.
+
+##### Cursors from a database table
+
+A sequence gives out keys in the order of the inserts, not of the commits. If
+transaction A takes id 1 and transaction B takes id 2 and commits first, a reader
+sees 2, moves its cursor past it, and never sees 1.
+
+Make the order of the ids the order of the commits by letting one writer at a
+time through, from before the insert until its commit:
+
+```elixir
+Repo.transaction(fn ->
+  # ... other work, so the lock is held briefly ...
+  Repo.query!("SELECT pg_advisory_xact_lock(hashtext('incident_events'))")
+  Repo.insert!(%IncidentEvent{incident_id: incident.id})
+end)
+```
+
+PostgreSQL releases the lock after the commit is visible. Every writer to the
+table has to take it before the id is assigned, and the sequence must keep its
+default `CACHE 1`.
+
+If writers cannot wait for each other, store the writing transaction in a column
+`xid xid8 NOT NULL DEFAULT pg_current_xact_id()`, order by `(xid, id)`, use both
+as the cursor, and read only rows with
+`xid < pg_snapshot_xmin(pg_current_snapshot())`. The cost is delay: a writing
+transaction left open in any database on the PostgreSQL server holds back every
+event after it.
+
+The cursor and its checks for the first pattern:
+
+```elixir
+defp batch(%{cursor: nil}), do: %{events: [], cursor: to_string(latest_id())}
+
+defp batch(%{cursor: cursor} = request) do
+  latest = latest_id()
+
+  case Integer.parse(cursor) do
+    {id, ""} when id >= 0 and id <= latest -> read_after(id, request)
+    _ -> %{events: [], cursor: to_string(latest), truncated: true}
+  end
+end
+
+defp latest_id, do: Repo.aggregate(IncidentEvent, :max, :id) || 0
+```
+
+If you delete old rows, keep the newest one so that `latest_id/0` does not go
+back to 0, and return `truncated: true` for a cursor older than the oldest row
+you deleted.
 
 **Push.** For an open `events/stream` the server runs the handler every
 `:next_poll_ms` from its last result, or every `event_poll_ms` (default
@@ -2387,6 +2510,136 @@ the `:subscriptions` limit and `event_poll_ms` with the cost of your handler in
 mind.
 
 `notifications/events/list_changed` is not sent.
+
+#### Webhook delivery
+
+With webhooks a client calls `events/subscribe` with an HTTPS URL and a signing
+secret, and the server posts each event there until the subscription expires.
+The client refreshes the subscription by sending the same call again.
+
+Add Mint and a store, pass `:event_webhooks` to the server, and offer `:webhook`
+on the event types that may use it:
+
+```elixir
+# mix.exs
+{:mint, ">= 1.12.1 and < 2.0.0"}
+```
+
+```elixir
+{:ok, store} =
+  AttestoMCP.Server.EventSubscriptionStore.Ecto.new(
+    repo: MyApp.Repo,
+    namespace: "my-app-mcp",
+    encryption_key: Base.decode64!(System.fetch_env!("MCP_WEBHOOK_KEY"))
+  )
+
+{AttestoMCP.Server,
+ session_namespace: "my-app-mcp",
+ event_webhooks: [
+   store: {AttestoMCP.Server.EventSubscriptionStore.Ecto, store},
+   authorize: &MyApp.Policy.webhook_access/1
+ ]}
+
+API.register_event(server, "incident.created", %{
+  delivery: [:poll, :push, :webhook],
+  required_scopes: ["incidents:read"],
+  handler: &MyApp.Incidents.events/2
+})
+```
+
+Create the table with
+`mix attesto_mcp_server.gen.migration --repo MyApp.Repo --event-subscriptions`.
+The encryption key is 32 random bytes and protects the clients' signing secrets
+in the database. To replace it, pass `[new_key, old_key]` until every
+subscription has been refreshed or has expired. `namespace` must equal
+`session_namespace`.
+
+`AttestoMCP.Server.EventSubscriptionStore.ETS` keeps subscriptions in memory for
+one node: start it with `start_link/1` and pass its pid or name as the handle. A
+restart loses them, so it limits a subscription to one hour. Other databases can
+implement the `AttestoMCP.Server.EventSubscriptionStore` behaviour.
+
+**Authorization.** A webhook outlives the access token that created it, so you
+have to say whether the principal may still receive events. `:authorize` gets a
+map with `:id`, `:name`, `:arguments`, `:principal`, `:tenant`, `:issuer`,
+`:subject`, `:client_id` and `:scopes`, and returns:
+
+| Result | Effect |
+| --- | --- |
+| `true` or `:ok` | Deliver. |
+| `{:ok, map}` | Deliver, and merge the map into the handler context. Return `:scopes` here if they can change. |
+| `false` or `{:error, :forbidden}` | Access is revoked. The client gets a signed `terminated` message and the subscription is deleted. |
+| Anything else, or an exception | Unknown. Nothing is delivered, and the server asks again in 5 seconds. |
+
+It runs when a client subscribes and at most every `authorize_interval_ms`
+(default one minute) while the subscription is active. The event type's scopes
+and `:authorize`, and the handler's own check, apply on each handler run as for
+the other modes. Check the current state of the user and the grant in this
+callback. A callback that always returns `true` keeps delivering to a disabled
+user until the subscription expires.
+
+`events/subscribe` and `events/unsubscribe` need an authenticated principal, so
+stdio callers are refused.
+
+**Which URLs are accepted.** Callback URLs come from clients. Each must use
+`https`, have no user info or fragment, and resolve only to public addresses.
+The server connects to the address it checked, does not follow redirects, and
+checks again on every attempt. Before the first delivery it posts a signed
+challenge that the endpoint must echo, unless the URL is under one of your
+`verified_urls`. A successful check is remembered for that principal and URL for
+`verification_ttl_ms`. Set `allowed_urls` to accept only URLs under the given
+prefixes. A refused address is reported to the client as `connection_refused`,
+the same as a closed port.
+
+**Delivery.** Each event is one `POST` signed as described by
+[Standard Webhooks](https://www.standardwebhooks.com). A `2xx` answer
+acknowledges it. `410` abandons that event, `413` abandons it and is reported as
+a gap, and anything else is retried after `retry_delays_ms` with the same
+`webhook-id` and body and a fresh timestamp and signature. After the last retry
+the event is abandoned. The client learns that events were lost from a signed
+`gap` message once delivery works again, and from `truncated` when it refreshes.
+If deliveries keep failing, the server suspends the subscription until the
+client refreshes it.
+
+Delivery is at least once and not ordered. The `cursor` in each body never passes
+an event that is still unacknowledged, so a client can store it and resume from
+it. After a node stops, another continues from the last such cursor and can
+repeat events.
+
+By default `webhook-id` is the event's `eventId`, because receivers in use
+compare the two. An `:event_id` that has characters other than letters, digits,
+`_` and `-`, or more than 256 of them, cannot be sent this way: the event is
+skipped and reported as a gap. Set `webhook_id: :random` if your event IDs look
+like that and your clients accept it.
+
+When a client changes its secret, deliveries carry signatures from both secrets
+for `secret_grace_ms`.
+
+**Options.** `store` and `authorize` are required.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `max_ttl_ms`, `min_ttl_ms` | one day, 5 minutes | Limits on the lifetime a client asks for. The maximum is one hour with the ETS store. |
+| `ttl_ms` | `max_ttl_ms` | Lifetime when the client does not ask. |
+| `max_per_principal`, `max_subscriptions` | `100`, `10_000` | Live subscriptions per principal and in the store. |
+| `allowed_urls`, `verified_urls` | none | URL prefixes, as described above. |
+| `verification_ttl_ms` | one day | How long a verified endpoint is remembered. |
+| `authorize_interval_ms` | `60_000` | Time between `:authorize` calls. |
+| `retry_delays_ms` | `[5_000, 30_000, 120_000, 480_000]` | One to four delays, 750 seconds in total. Up to 20% is added at random. |
+| `delivery_timeout_ms` | `10_000` | Limit for one attempt. |
+| `secret_grace_ms` | `900_000` | How long an old secret also signs. |
+| `webhook_id` | `:event_id` | Or `:random`. |
+| `claim_interval_ms`, `lease_ms` | `5_000`, `45_000` | How often a node looks for subscriptions without a worker, and how long a worker's claim lasts without renewal. |
+| `connect_options` | `[]` | Mint options, for example your own CA certificates. |
+| `allow_loopback`, `allowed_cidrs`, `resolver` | off | Exceptions to the address check, for tests and private networks. |
+
+**Running it.** One node at a time delivers a subscription. If it stops cleanly
+another takes over at its next claim, otherwise when the lease ends. A node only
+takes subscriptions whose event type it has registered. `API.notify_event/2`
+wakes the workers on the current node, so call it on every node or let the
+interval pick the change up. Handler runs count toward `max_concurrency` and the
+principal's concurrency limit. Endpoint checks have their own rate limit,
+`webhook_verifications`, per destination host.
 
 ### Extension methods
 
@@ -2598,6 +2851,10 @@ stable event contract is:
 * `principal_binding/exception` and `context_builder/exception`.
 * `mrtr/round`, `subscription/open`, `subscription/close`,
   `subscription/suppressed`, and `subscription/backpressure`.
+* `event_webhook/subscription`, `event_webhook/verification`, and
+  `event_webhook/delivery`, for [webhook delivery](#webhook-delivery).
+* `event/invalid_result`, for an [event handler result](#serving-mcp-events) the
+  server refused. It is the one event that carries an `:event_id`.
 * `cache/choice`, `cache/invalidation`, `session/open`, `session/close`,
   `session_store/failure`, `session_store/cleanup/start`,
   `session_store/cleanup/stop`, `client_ip/exception`, and
@@ -2616,6 +2873,15 @@ and `:other`. The span
 covers credential verification, assign canonicalization, and the principal
 binding; mount policy and route-scope decisions keep their own events. Tokens,
 claims, principals, and error descriptions are never attached.
+
+The `event_webhook` events count one each and carry an `outcome` and the event
+type as `primitive_identity`; checks and deliveries also have a `duration`.
+Subscription outcomes are `:created`, `:refreshed`, `:unsubscribed`, `:expired`,
+`:suspended`, `:resumed`, and `:terminated`. Delivery outcomes are
+`:acknowledged`, `:failed` (will be retried), `:refused` (`410` or `413`), and
+`:abandoned`, with `kind` (`:event`, `:gap`, or `:terminated`) and a `reason`
+such as `:http_5xx` or `:timeout`. URLs, subscription IDs, secrets, principals,
+and event data are never attached.
 
 `auth/refusal` keeps its existing `category` (`:invalid_credentials`,
 `:insufficient_scope`, or `:mount_policy`) and `transport: :http` fields, and

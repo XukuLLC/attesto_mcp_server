@@ -112,6 +112,7 @@ defmodule AttestoMCP.Server.API do
           | {:subscription_queue_size, pos_integer()}
           | {:event_poll_ms, pos_integer()}
           | {:event_heartbeat_ms, pos_integer()}
+          | {:event_webhooks, keyword()}
           | {:rate_limits, map()}
           | {:rate_limit_ipv6_prefix, 1..128}
           | {:cursor_secret, binary()}
@@ -346,7 +347,8 @@ defmodule AttestoMCP.Server.API do
 
   The first registered event type makes the server advertise
   `io.modelcontextprotocol/events` and answer `events/list`, `events/poll` and
-  `events/stream`. The extension is in beta.
+  `events/stream`. The first type that offers `:webhook` adds
+  `events/subscribe` and `events/unsubscribe`. The extension is in beta.
 
       API.register_event(server, "incident.created", %{
         description: "A new incident was opened",
@@ -363,39 +365,56 @@ defmodule AttestoMCP.Server.API do
         handler: &MyApp.Incidents.events/2
       })
 
-  `:delivery` is `[:poll, :push]` by default and may name either one alone.
+  `:delivery` is `[:poll, :push]` by default and may name any of `:poll`,
+  `:push` and `:webhook`. `:webhook` requires the `:event_webhooks` server
+  option; see [Webhook delivery](usage.md#webhook-delivery).
 
   The handler receives the request and the handler context. The request has
-  `:arguments`, `:cursor`, `:max_age_ms`, `:max_events` and `:mode` (`:poll` or
-  `:push`). It returns `{:ok, batch}`:
+  `:arguments`, `:cursor`, `:max_age_ms`, `:max_events`, `:mode` (`:poll`,
+  `:push` or `:webhook`) and `:opening`, which is `true` on the run that opens a
+  subscription. It returns `{:ok, batch}`:
 
     * `:events` - up to `:max_events` events after `:cursor`, oldest first. Each
       has `:event_id`, `:timestamp` (a `DateTime` or an ISO 8601 string) and
       `:data`, and may have its own `:cursor` and `:_meta`. Use the source
-      system's stable ID as `:event_id`, since clients deduplicate on it.
+      system's stable ID as `:event_id`, since clients deduplicate on it. It is
+      a string of 1 to 256 bytes. `:data` has to match `:payload_schema`.
     * `:cursor` - the position after those events. Required.
     * `:has_more` - `true` when more events are ready now.
     * `:truncated` - `true` when events after the given cursor were skipped.
     * `:next_poll_ms` - when to ask again; `:event_poll_ms` by default.
 
-  A `nil` request cursor means "start from now": return the current cursor and
-  no events.
+  One invalid event refuses the whole batch. The cursor does not move, so the
+  subscription stays at that event until the handler returns something valid. The
+  `[:attesto_mcp_server, :event, :invalid_result]` telemetry event names the event
+  and the reason; see [Serving MCP Events](usage.md#serving-mcp-events).
 
-  Both delivery modes use the same handler. For a push stream the server runs
-  it every `:next_poll_ms`, and at once after `notify_event/2`. Each run checks
-  the access token, scopes and `:authorize` again. Check access to the given
+  A `nil` request cursor means "start from now": return the current cursor and
+  no events. For a cursor you cannot use, return the current cursor, no events
+  and `truncated: true`.
+
+  Return `{:error, AttestoMCP.Server.Result.error(message, code)}` for a failure
+  the client may read. Any other error reason is reported as a generic internal
+  error.
+
+  All delivery modes use the same handler. For a push stream or a webhook the
+  server runs it every `:next_poll_ms`, and at once after `notify_event/2`. Each
+  run on a stream checks the access token, scopes and `:authorize` again. A
+  webhook has no token to check, so the `:authorize` callback of
+  `:event_webhooks` answers for the principal instead. Check access to the given
   arguments in the handler and return `{:error, :forbidden}` to refuse; on an
-  open stream this ends the subscription.
+  open stream or a webhook this ends the subscription.
   """
   @spec register_event(server(), String.t(), definition()) :: :ok | {:error, term()}
   defdelegate register_event(server, name, definition), to: AttestoMCP.Server
 
   @doc """
-  Tells open push streams on this node that an event type has new events.
+  Tells the push streams and webhook workers on this node that an event type
+  has new events.
 
-  This only makes the streams run their handler sooner. Streams on other nodes
-  pick the events up at their next interval, or sooner if the application calls
-  this function there too.
+  This only makes them run their handler sooner. Other nodes pick the events up
+  at their next interval, or sooner if the application calls this function there
+  too.
   """
   @spec notify_event(server(), String.t()) :: :ok | {:error, term()}
   defdelegate notify_event(server, name), to: AttestoMCP.Server

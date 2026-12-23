@@ -434,6 +434,7 @@ defmodule AttestoMCP.Server.Registry do
          :ok <- Text.catalog(value, opts),
          :ok <- validate_common(value, max_bytes),
          :ok <- validate_type(type, value, max_bytes),
+         :ok <- webhook_store(type, value, opts),
          :ok <- definition_size(value, opts),
          {:ok, _json} <-
            Output.canonicalize(Map.drop(value, [:handler, :authorize, :cache]),
@@ -855,7 +856,7 @@ defmodule AttestoMCP.Server.Registry do
 
   defp delivery_modes(modes) when is_list(modes) do
     Enum.map(modes, fn
-      mode when mode in [:poll, :push] -> Atom.to_string(mode)
+      mode when mode in [:poll, :push, :webhook] -> Atom.to_string(mode)
       mode -> mode
     end)
   end
@@ -1036,12 +1037,21 @@ defmodule AttestoMCP.Server.Registry do
   defp required_handler(_handler), do: :ok
 
   defp valid_delivery([_ | _] = modes) do
-    if Enum.uniq(modes) == modes and Enum.all?(modes, &(&1 in ["poll", "push"])),
+    if Enum.uniq(modes) == modes and Enum.all?(modes, &(&1 in ["poll", "push", "webhook"])),
       do: :ok,
       else: {:error, {:invalid_definition, :delivery}}
   end
 
   defp valid_delivery(_modes), do: {:error, {:invalid_definition, :delivery}}
+
+  # A type is not advertised with a mode the server cannot serve.
+  defp webhook_store(:event, %{delivery: delivery}, opts) do
+    if "webhook" in delivery and opts[:event_webhooks] != true,
+      do: {:error, {:invalid_definition, :webhook_store_not_configured}},
+      else: :ok
+  end
+
+  defp webhook_store(_type, _definition, _opts), do: :ok
 
   defp optional_schema(nil, _max_bytes), do: :ok
 
