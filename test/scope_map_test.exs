@@ -11,6 +11,8 @@ defmodule AttestoMCP.Server.ScopeMapTest do
     "events/list",
     "events/poll",
     "events/stream",
+    "events/subscribe",
+    "events/unsubscribe",
     "initialize",
     "logging/setLevel",
     "ping",
@@ -39,8 +41,6 @@ defmodule AttestoMCP.Server.ScopeMapTest do
 
     for method <- [
           "arbitrary/method",
-          "events/subscribe",
-          "events/unsubscribe",
           "tasks/list",
           "tasks/get",
           "tasks/result",

@@ -178,6 +178,11 @@ defmodule AttestoMCP.Server.Session do
   def encode_binding_for_store(binding), do: encode_binding(binding)
 
   @doc false
+  @spec decode_binding_from_store(term()) ::
+          {:ok, term()} | {:error, :binding_unavailable | :invalid_binding}
+  def decode_binding_from_store(value), do: decode_binding(value)
+
+  @doc false
   @spec decodable_bindings?(term()) :: boolean()
   def decodable_bindings?(%{"principal" => principal, "tenant" => tenant}) do
     match?({:ok, _}, decode_binding(principal)) and match?({:ok, _}, decode_binding(tenant))

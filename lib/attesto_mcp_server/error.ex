@@ -57,6 +57,19 @@ defmodule AttestoMCP.Server.Error do
   def forbidden, do: new(-32_024, "Forbidden", nil, 200)
 
   @doc false
+  def access_revoked, do: new(-32_024, "Forbidden", %{"reason" => "Access revoked"}, 200)
+
+  @doc false
+  def resource_exhausted(limit, max) when is_binary(limit) do
+    data = if max, do: %{"limit" => limit, "max" => max}, else: %{"limit" => limit}
+    new(-32_025, "ResourceExhausted", data, 200)
+  end
+
+  @doc false
+  def callback_endpoint(reason) when is_binary(reason),
+    do: new(-32_027, "CallbackEndpointError", %{"reason" => reason}, 200)
+
+  @doc false
   def unsupported(feature, data \\ %{}) when is_binary(feature) and is_map(data),
     do: new(-32_026, "Unsupported", Map.put(data, "feature", feature), 200)
 

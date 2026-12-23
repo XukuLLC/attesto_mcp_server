@@ -83,6 +83,23 @@ defmodule AttestoMCP.Server.Stores do
   end
 
   @doc false
+  # Runs after `:event_webhooks` was validated and holds its configuration.
+  def validate_event_subscriptions!(opts) do
+    case opts[:event_webhooks] do
+      %{store: {AttestoMCP.Server.EventSubscriptionStore.Ecto = module, store}} ->
+        validate_namespace!(
+          module,
+          store,
+          Keyword.get(opts, :session_namespace) || default_namespace(opts),
+          ":event_webhooks :store"
+        )
+
+      _other ->
+        :ok
+    end
+  end
+
+  @doc false
   def default_namespace(opts) do
     case Keyword.get(opts, :name) || Keyword.get(opts, :server_name) do
       nil -> "default"

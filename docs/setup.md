@@ -337,6 +337,7 @@ settings:
 | Identity and policy | Load valid principals, select stable session bindings, enforce revocation and application permissions, and configure sender constraints when used. |
 | Persistence | Choose stores for the protocol revisions and approval flows you actually enable. Migrate before use. |
 | Multiple nodes | Arrange routing and shared state/signing keys; a shared session table alone does not distribute local streams or pending requests. |
+| Event webhooks | If you turn on [webhook delivery](usage.md#webhook-delivery), use the PostgreSQL store, keep its encryption key with your other secrets, answer revocation in `:authorize`, and allow outbound HTTPS. |
 | Limits | Keep finite body, JSON, metadata, frame, timeout, queue, and concurrency limits aligned with expected data sizes. |
 | Operations | Monitor telemetry, test refusal paths and restart behavior, and verify clients against the revisions you enable. |
 

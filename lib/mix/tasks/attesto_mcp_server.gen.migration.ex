@@ -1,5 +1,5 @@
 defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
-  @shortdoc "Generates Ecto migrations backing AttestoMCP.Server.SessionStore.Ecto and AttestoMCP.Server.UrlElicitationStore.Ecto"
+  @shortdoc "Generates the Ecto migrations backing the bundled AttestoMCP.Server stores"
 
   @moduledoc """
   Generates the Ecto migrations backing
@@ -22,6 +22,10 @@ defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
   The `attesto_mcp_url_elicitations` table stores staged approval records with
   their action, JSONB fields, timestamps, and optional consumed timestamp for
   atomic single-use verification.
+
+  With `--event-subscriptions`, a third table, `attesto_mcp_event_subscriptions`,
+  backs `AttestoMCP.Server.EventSubscriptionStore.Ecto` for webhook delivery of
+  MCP Events. Its signing secrets are encrypted by the store.
 
   This task only writes migration files. It never invokes `Ecto.Migrator` or
   changes the database. Apply the files from the host application's normal
@@ -52,6 +56,10 @@ defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
       `attesto_mcp_url_elicitations` table. A host that does not use URL
       elicitation can rerun the task for later additions, such as the
       principal admission index, without that table coming back.
+    * `--event-subscriptions` - also generate the
+      `attesto_mcp_event_subscriptions` table. Only a server that offers
+      webhook delivery of events uses it. An existing host can rerun the task
+      with this option to add it.
 
   Each migration file is skipped when a file with that base name already exists
   in the path. An existing host that reruns the task therefore receives only the
@@ -74,6 +82,8 @@ defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
   @sessions_principal_index_base_name "add_attesto_mcp_sessions_principal_index"
   @url_elicitations_table_name "attesto_mcp_url_elicitations"
   @url_elicitations_base_name "create_attesto_mcp_url_elicitations"
+  @event_subscriptions_table_name "attesto_mcp_event_subscriptions"
+  @event_subscriptions_base_name "create_attesto_mcp_event_subscriptions"
   @max_schema_prefix_bytes 63
   @max_key_bytes 256
 
@@ -82,7 +92,8 @@ defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
     repo: [:keep],
     schema_prefix: :string,
     migrations_path: :string,
-    skip_url_elicitations: :boolean
+    skip_url_elicitations: :boolean,
+    event_subscriptions: :boolean
   ]
 
   @help """
@@ -95,6 +106,7 @@ defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
     --schema-prefix PREFIX    PostgreSQL schema prefix
     --migrations-path PATH    Migration output directory
     --skip-url-elicitations   Do not generate the optional URL elicitation table
+    --event-subscriptions     Also generate the webhook event subscription table
   """
 
   @impl Mix.Task
@@ -296,13 +308,18 @@ defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
     principal_index_exists? =
       Path.wildcard(Path.join(path, "*_#{@sessions_principal_index_base_name}.exs")) != []
 
+    event_subscriptions_exists? =
+      Path.wildcard(Path.join(path, "*_#{@event_subscriptions_base_name}.exs")) != []
+
     skip_url_elicitations? = Keyword.get(opts, :skip_url_elicitations, false)
+    event_subscriptions? = Keyword.get(opts, :event_subscriptions, false)
 
     items =
       [
         if(not sessions_exists?, do: :sessions),
         if(not url_elicitations_exists? and not skip_url_elicitations?, do: :url_elicitations),
-        if(not principal_index_exists?, do: :principal_index)
+        if(not principal_index_exists?, do: :principal_index),
+        if(event_subscriptions? and not event_subscriptions_exists?, do: :event_subscriptions)
       ]
       |> Enum.reject(&is_nil/1)
       |> Enum.with_index()
@@ -321,6 +338,25 @@ defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
         source =
           assigns
           |> migration_template()
+          |> Code.format_string!()
+          |> IO.iodata_to_binary()
+          |> Kernel.<>("\n")
+
+        %{path: path, file: file, source: source}
+
+      {:event_subscriptions, offset} ->
+        file = Path.join(path, "#{timestamp(offset)}_#{@event_subscriptions_base_name}.exs")
+
+        assigns = [
+          module: migration_module(repo, @event_subscriptions_base_name),
+          prefix: prefix,
+          table_name: @event_subscriptions_table_name,
+          key_size: @max_key_bytes
+        ]
+
+        source =
+          assigns
+          |> event_subscriptions_migration_template()
           |> Code.format_string!()
           |> IO.iodata_to_binary()
           |> Kernel.<>("\n")
@@ -593,6 +629,77 @@ defmodule Mix.Tasks.AttestoMcpServer.Gen.Migration do
       end
 
       create_if_not_exists index(:<%= @table_name %>, [:namespace, :expires_at_ms, :consumed_at_ms], prefix: prefix)
+    end
+
+    def down do
+      prefix = <%= inspect @prefix %>
+      drop_if_exists table(:<%= @table_name %>, prefix: prefix)
+    end
+  end
+  """)
+
+  embed_template(:event_subscriptions_migration, """
+  defmodule <%= inspect @module %> do
+    @moduledoc false
+
+    # Generated by `mix attesto_mcp_server.gen.migration --event-subscriptions`.
+    #
+    # Backs AttestoMCP.Server.EventSubscriptionStore.Ecto.
+
+    use Ecto.Migration
+
+    def up do
+      prefix = <%= inspect @prefix %>
+
+      # A non-default runtime prefix is a PostgreSQL schema. Create it when
+      # needed, but leave it in place on rollback because it may be shared by
+      # other host-application tables and migrations.
+      <%= if @prefix do %>
+      execute(~s|CREATE SCHEMA IF NOT EXISTS "\#{prefix}"|)
+      <% end %>
+
+      create_if_not_exists table(:<%= @table_name %>, primary_key: false, prefix: prefix) do
+        add :namespace, :string, size: <%= @key_size %>, primary_key: true, null: false
+        add :id, :string, size: 64, primary_key: true, null: false
+        add :generation, :string, size: 64, null: false
+
+        # A hash of the authenticated principal, for limits and isolation.
+        add :owner, :string, size: 64, null: false
+        add :url, :text, null: false
+        add :name, :text, null: false
+
+        # JSON text and bytes, because jsonb and text refuse the NUL character
+        # that a valid JSON string can hold.
+        add :arguments, :text, null: false
+        add :identity, :text, null: false
+        add :cursor, :binary, null: false
+
+        # Encrypted by the store.
+        add :secret, :binary, null: false
+        add :previous_secret, :binary
+        add :previous_secret_expires_at_ms, :bigint
+
+        add :replay_from_ms, :bigint
+        add :truncated, :boolean, null: false
+        add :gap, :boolean, null: false
+        add :active, :boolean, null: false
+        add :created_at_ms, :bigint, null: false
+        add :expires_at_ms, :bigint, null: false
+        add :verified_at_ms, :bigint, null: false
+        add :last_delivery_at_ms, :bigint
+        add :last_error, :string, size: 32
+        add :failed_since_ms, :bigint
+
+        # The node that delivers it, by the database clock.
+        add :lease_owner, :string, size: 64
+        add :lease_expires_at_ms, :bigint
+
+        timestamps(type: :utc_datetime_usec)
+      end
+
+      create_if_not_exists index(:<%= @table_name %>, [:namespace, :owner], prefix: prefix)
+      create_if_not_exists index(:<%= @table_name %>, [:namespace, :expires_at_ms], prefix: prefix)
+      create_if_not_exists index(:<%= @table_name %>, [:namespace, :lease_expires_at_ms], prefix: prefix)
     end
 
     def down do

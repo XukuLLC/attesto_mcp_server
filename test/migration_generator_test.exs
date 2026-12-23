@@ -267,6 +267,26 @@ if Code.ensure_loaded?(Mix.Ecto) do
       assert tmp_dir |> migrations_dir() |> File.ls!() |> length() == 2
     end
 
+    test "--event-subscriptions adds its table to a new or an existing host", %{
+      tmp_dir: tmp_dir
+    } do
+      run!([], tmp_dir)
+      files = fn -> migrations_dir(tmp_dir) |> File.ls!() |> Enum.sort() end
+      before = files.()
+      refute Enum.any?(before, &(&1 =~ "event_subscriptions"))
+
+      run!(["--event-subscriptions", "--schema-prefix", "mcp"], tmp_dir)
+      assert [added] = files.() -- before
+      assert added =~ ~r/\A\d{14}_create_attesto_mcp_event_subscriptions\.exs\z/
+
+      source = generated_migration(tmp_dir, "create_attesto_mcp_event_subscriptions")
+      assert source =~ ~s(prefix = "mcp")
+      assert source == source |> Code.format_string!() |> IO.iodata_to_binary() |> Kernel.<>("\n")
+
+      run!(["--event-subscriptions"], tmp_dir)
+      assert length(files.()) == length(before) + 1
+    end
+
     test "generated migrations end with a newline and are already formatted", %{tmp_dir: tmp_dir} do
       capture_io(fn -> run!([], tmp_dir) end)
 

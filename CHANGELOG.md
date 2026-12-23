@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Webhook delivery for [MCP Events](https://github.com/modelcontextprotocol/ext-events)
+  (`events/subscribe` and `events/unsubscribe`). It is off until you set the
+  `:event_webhooks` server option and add `:webhook` to an event type's
+  `:delivery`. The event type's existing handler supplies the events. Deliveries
+  are signed as described by Standard Webhooks, endpoints are verified before
+  the first delivery, and callback URLs may only reach public addresses. It
+  requires the optional `mint` dependency. See
+  [Webhook delivery](docs/usage.md#webhook-delivery).
+- `AttestoMCP.Server.EventSubscriptionStore`, a behaviour with a PostgreSQL store
+  that encrypts signing secrets and an in-memory store for one node.
+- `mix attesto_mcp_server.gen.migration --event-subscriptions` generates the
+  table for the PostgreSQL store. Without the option the task writes the same
+  files as before.
+- `scope_map` and `scope_policy` accept `events/subscribe` and
+  `events/unsubscribe`, and `rate_limits` accepts `webhook_verifications`.
+- `event_webhook/subscription`, `event_webhook/verification` and
+  `event_webhook/delivery` telemetry events.
+
 ## [3.20.0] - 2026-12-23
 
 ### Added

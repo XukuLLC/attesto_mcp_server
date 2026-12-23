@@ -13,7 +13,9 @@ defmodule AttestoMCP.Server.ScopePolicy do
     "resources/read",
     "skills/get",
     "events/poll",
-    "events/stream"
+    "events/stream",
+    "events/subscribe",
+    "events/unsubscribe"
   ]
   @definition_modes [:visible_definitions, :selected_definition]
 

@@ -1,12 +1,13 @@
 defmodule AttestoMCP.Server.Events do
   @moduledoc false
-  # MCP Events (`io.modelcontextprotocol/events`), poll and push delivery.
+  # MCP Events (`io.modelcontextprotocol/events`): the event handler contract,
+  # poll delivery and push delivery. `EventWebhooks` is webhook delivery.
   #
   # An event type has one handler, which returns the events after a cursor.
   # `events/poll` runs it once. `events/stream` runs it repeatedly from the
-  # process that owns the response stream, so both modes share argument
-  # validation, authorization, limits and timeouts, and the server keeps no
-  # event history.
+  # process that owns the response stream, and a webhook worker runs it the same
+  # way, so all modes share argument validation, authorization, limits and
+  # timeouts, and the server keeps no event history.
 
   alias AttestoMCP.Server.{Error, Handlers, Output, Schema}
 
@@ -39,7 +40,7 @@ defmodule AttestoMCP.Server.Events do
   @doc false
   def reauthorization_failed, do: Error.internal(%{"reason" => "event_reauthorization_failed"})
 
-  @doc "Wakes this node's open streams for one event type."
+  @doc "Wakes this node's open streams and webhook workers for one event type."
   def notify(server, name) when is_binary(name) do
     case GenServer.whereis(server) do
       pid when is_pid(pid) ->
@@ -53,6 +54,25 @@ defmodule AttestoMCP.Server.Events do
   end
 
   def notify(_server, _name), do: {:error, :invalid_event_name}
+
+  @doc false
+  # Registers the caller for `notify/2`, which then sends it
+  # `{:mcp_event_wake, ref}`. The key unregisters it.
+  def listen(server, name) do
+    key = {GenServer.whereis(server), name}
+    ref = make_ref()
+    {:ok, _} = Registry.register(@wakeups, key, ref)
+    {key, ref}
+  end
+
+  @doc false
+  def drain_wakeups(ref) do
+    receive do
+      {:mcp_event_wake, ^ref} -> drain_wakeups(ref)
+    after
+      0 -> :ok
+    end
+  end
 
   # -- One handler run ------------------------------------------------------
 
@@ -214,9 +234,7 @@ defmodule AttestoMCP.Server.Events do
   # Returns `{:final, response, acc}` when the transport should write the final
   # frame, or `{:cancelled | :closed, acc}` when it should not.
   def stream(server, request, opened, opts, acc, emit, poll) do
-    ref = make_ref()
-    key = {GenServer.whereis(server), request.params["name"]}
-    {:ok, _} = Registry.register(@wakeups, key, ref)
+    {key, ref} = listen(server, request.params["name"])
 
     state = %{
       id: request.id,
@@ -371,18 +389,20 @@ defmodule AttestoMCP.Server.Events do
     end
   end
 
-  defp classify(%{"data" => %{"reason" => "event_reauthorization_failed"}}), do: :reauthorize
+  @doc false
+  # What a failed handler run means for a subscription that is already open.
+  def classify(%{"data" => %{"reason" => "event_reauthorization_failed"}}), do: :reauthorize
   # The server is at capacity. The run is late, not failed.
-  defp classify(%{"data" => %{"reason" => reason}})
-       when reason in ["concurrency_limit", "worker_unavailable"],
-       do: :busy
+  def classify(%{"data" => %{"reason" => reason}})
+      when reason in ["concurrency_limit", "worker_unavailable"],
+      do: :busy
 
-  defp classify(%{"code" => code} = error) when code in [@not_found, @forbidden],
+  def classify(%{"code" => code} = error) when code in [@not_found, @forbidden],
     do: {:terminated, error}
 
   # The stream's own arguments and cursor were accepted before, so a later
   # rejection means the event type changed under it.
-  defp classify(%{"code" => @invalid_params}) do
+  def classify(%{"code" => @invalid_params}) do
     changed =
       Error.unsupported("inputSchema", %{"reason" => "schema_changed"})
       |> Error.json(nil)
@@ -391,13 +411,13 @@ defmodule AttestoMCP.Server.Events do
     {:terminated, changed}
   end
 
-  # Delivery modes changed so that push is no longer offered.
-  defp classify(%{"code" => -32_026} = error), do: {:terminated, error}
+  # Delivery modes changed so that this one is no longer offered.
+  def classify(%{"code" => -32_026} = error), do: {:terminated, error}
   # The method itself is gone: no event type is registered any more.
-  defp classify(%{"code" => -32_601}),
+  def classify(%{"code" => -32_601}),
     do: {:terminated, Error.event_not_found() |> Error.json(nil) |> Map.fetch!("error")}
 
-  defp classify(_error), do: :transient
+  def classify(_error), do: :transient
 
   defp retry_after(state, delay),
     do: %{state | next_poll: now() + min(delay, state.heartbeat_ms)}
@@ -482,14 +502,6 @@ defmodule AttestoMCP.Server.Events do
       {:mcp_event_stream_cancel, ^id} -> true
     after
       0 -> false
-    end
-  end
-
-  defp drain_wakeups(ref) do
-    receive do
-      {:mcp_event_wake, ^ref} -> drain_wakeups(ref)
-    after
-      0 -> :ok
     end
   end
 

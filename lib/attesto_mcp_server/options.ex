@@ -3,6 +3,7 @@ defmodule AttestoMCP.Server.Options do
 
   alias AttestoMCP.Server.{
     CachePolicy,
+    EventWebhooks,
     HostCallback,
     Icons,
     Implementation,
@@ -24,7 +25,8 @@ defmodule AttestoMCP.Server.Options do
     :request_store,
     :request_store_external,
     :session_store,
-    :url_elicitation_store
+    :url_elicitation_store,
+    :event_webhooks
   ]
   @derived_keys [:server_implementation]
   @allowed_keys [
@@ -77,6 +79,7 @@ defmodule AttestoMCP.Server.Options do
     :url_elicitation_store,
     :url_elicitation_max_entries,
     :url_elicitation_max_bytes,
+    :event_webhooks,
     :telemetry_metadata,
     :exception_reporter,
     :handler_task_init,
@@ -106,6 +109,7 @@ defmodule AttestoMCP.Server.Options do
     calls: %{burst: 600, window_ms: 60_000},
     completion: %{burst: 300, window_ms: 60_000},
     subscriptions: %{burst: 100, window_ms: 60_000},
+    webhook_verifications: %{burst: 60, window_ms: 60_000},
     auth_checks: %{burst: 1_024, window_ms: 60_000},
     auth_failures: %{burst: 120, window_ms: 60_000}
   }
@@ -163,6 +167,8 @@ defmodule AttestoMCP.Server.Options do
 
     validate!(normalized)
     normalized = normalize_presentation!(normalized)
+    normalized = Keyword.replace_lazy(normalized, :event_webhooks, &EventWebhooks.Config.new!/1)
+    Stores.validate_event_subscriptions!(normalized)
 
     unless is_integer(normalized[:request_state_ttl]) and normalized[:request_state_ttl] > 0 and
              normalized[:request_state_ttl] <= 120_000 do
@@ -552,7 +558,7 @@ defmodule AttestoMCP.Server.Options do
   defp validate_rate_limits!(false), do: :ok
 
   defp validate_rate_limits!(settings) when is_map(settings) do
-    allowed = [:calls, :completion, :subscriptions, :auth_checks, :auth_failures]
+    allowed = Map.keys(@rate_defaults)
 
     Enum.each(settings, fn {category, setting} ->
       category = if is_binary(category), do: String.to_existing_atom(category), else: category

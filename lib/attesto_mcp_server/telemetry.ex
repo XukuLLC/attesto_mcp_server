@@ -128,6 +128,8 @@ defmodule AttestoMCP.Server.Telemetry do
                    "events/list",
                    "events/poll",
                    "events/stream",
+                   "events/subscribe",
+                   "events/unsubscribe",
                    "completion/complete",
                    "subscriptions/listen",
                    "logging/setLevel",

@@ -16,6 +16,7 @@ defmodule AttestoMCP.Server do
     Elicitation,
     Error,
     Events,
+    EventWebhooks,
     Handlers,
     HostCallback,
     Implementation,
@@ -108,6 +109,7 @@ defmodule AttestoMCP.Server do
     :url_elicitation_store,
     :url_elicitation_store_external,
     :url_elicitation_store_monitor,
+    :event_webhooks,
     :active,
     :rate_buckets,
     :legacy_streams,
@@ -953,6 +955,7 @@ defmodule AttestoMCP.Server do
        url_elicitation_store: url_elicitation_store,
        url_elicitation_store_external: url_elicitation_store_external,
        url_elicitation_store_monitor: url_elicitation_store_monitor,
+       event_webhooks: start_event_webhooks(normalized_opts, session_namespace),
        active: %{global: 0, principals: %{}, requests: %{}},
        rate_buckets: %{},
        legacy_streams: %{},
@@ -969,6 +972,11 @@ defmodule AttestoMCP.Server do
   @impl true
   def handle_call(:registry, _from, state), do: {:reply, state.registry, state}
   def handle_call(:subscriptions, _from, state), do: {:reply, state.subscriptions, state}
+
+  def handle_call(:webhook_event_names, _from, state) do
+    names = state.definitions |> Map.fetch!(:event) |> Map.values() |> webhook_events()
+    {:reply, Enum.map(names, & &1.name), state}
+  end
 
   def handle_call(:options, _from, state),
     do: {:reply, Options.public(state.opts), state}
@@ -1549,6 +1557,7 @@ defmodule AttestoMCP.Server do
          request_store: state.request_store,
          opts: state.opts,
          extension_support: extension_support(state.definitions),
+         event_webhooks: state.event_webhooks,
          server: self()
        }, state}
 
@@ -2062,6 +2071,9 @@ defmodule AttestoMCP.Server do
       pid == state.session_store ->
         {:stop, :session_store_unavailable, state}
 
+      is_map(state.event_webhooks) and pid == state.event_webhooks.dispatcher ->
+        {:stop, :event_webhooks_unavailable, state}
+
       true ->
         {:noreply, state}
     end
@@ -2072,7 +2084,9 @@ defmodule AttestoMCP.Server do
 
   @impl true
   def format_status(%{state: %__MODULE__{} = state} = status) do
-    %{status | state: %{state | opts: Options.redacted(state.opts)}}
+    webhooks = state.event_webhooks && Map.take(state.event_webhooks, [:dispatcher, :namespace])
+    state = %{state | opts: Options.redacted(state.opts), event_webhooks: webhooks}
+    %{status | state: state}
   end
 
   def format_status(status), do: status
@@ -5440,18 +5454,56 @@ defmodule AttestoMCP.Server do
       else: {:error, Error.unsupported("deliveryMode", %{"value" => "push"})}
   end
 
-  defp dispatch_event("events/subscribe", _params, _context, _runtime, _opts),
-    do: {:error, Error.unsupported("deliveryMode", %{"value" => "webhook"})}
+  defp dispatch_event(method, _params, _context, %{event_webhooks: nil}, _opts)
+       when method in ["events/subscribe", "events/unsubscribe"],
+       do: {:error, Error.unsupported("deliveryMode", %{"value" => "webhook"})}
+
+  # A delivery worker passes `:event_webhook` to run the handler from its
+  # cursor. For a client this is the call that sets the worker going.
+  defp dispatch_event("events/subscribe", params, context, runtime, opts) do
+    cond do
+      Keyword.get(opts, :event_webhook) == :continue ->
+        poll_event(params, :webhook, context, runtime, opts)
+
+      EventWebhooks.authenticated?(context) ->
+        subscribe_event(params, context, runtime, opts)
+
+      true ->
+        {:error, Error.forbidden()}
+    end
+  end
+
+  defp dispatch_event("events/unsubscribe", params, context, runtime, _opts),
+    do: EventWebhooks.unsubscribe(runtime.event_webhooks, params, context)
 
   defp dispatch_event(method, _params, _context, _runtime, _opts),
     do: {:error, Error.method_not_found(method)}
 
-  defp poll_event(params, mode, context, runtime, opts) do
-    event_opts =
-      runtime.opts
-      |> schema_validation_opts()
-      |> Keyword.put(:event_poll_ms, runtime.opts[:event_poll_ms])
+  defp subscribe_event(params, context, runtime, opts) do
+    policy_opts = list_options(runtime.opts, opts)
 
+    with {:ok, event} <- selected_event(params["name"], context, runtime, policy_opts, opts),
+         {:ok, request} <-
+           Events.validate_request(params, event, :webhook, event_opts(runtime)) do
+      EventWebhooks.subscribe(
+        runtime.event_webhooks,
+        params,
+        request,
+        context,
+        fn -> poll_event(params, :webhook, context, runtime, opts) end,
+        &allow_rate(runtime.server, {:webhook_host, &1}, :webhook_verifications)
+      )
+    end
+  end
+
+  defp event_opts(runtime) do
+    runtime.opts
+    |> schema_validation_opts()
+    |> Keyword.put(:event_poll_ms, runtime.opts[:event_poll_ms])
+  end
+
+  defp poll_event(params, mode, context, runtime, opts) do
+    event_opts = event_opts(runtime)
     policy_opts = list_options(runtime.opts, opts)
 
     with {:ok, event} <- selected_event(params["name"], context, runtime, policy_opts, opts),
@@ -5468,15 +5520,15 @@ defmodule AttestoMCP.Server do
   end
 
   # An event type the caller may not use looks unregistered, as tools do. On a
-  # stream that is already open the client knows the type exists, and learns
-  # that its access ended.
+  # stream or webhook that is already open the client knows the type exists, and
+  # learns that its access ended.
   defp selected_event(name, context, runtime, policy_opts, opts) when is_binary(name) do
     with {:ok, event} <- Registry.fetch(runtime.registry, :event, name),
          true <- definition_visible?(event, context, policy_opts) do
       {:ok, event}
     else
       false ->
-        if Keyword.get(opts, :event_stream) == :continue,
+        if :continue in [opts[:event_stream], opts[:event_webhook]],
           do: {:error, Error.forbidden()},
           else: {:error, Error.event_not_found()}
 
@@ -7178,6 +7230,7 @@ defmodule AttestoMCP.Server do
     |> put_capability_defaults("prompts", %{"listChanged" => true})
     |> put_capability_defaults("completions", %{})
     |> put_registered_extensions(extension_support, era)
+    |> put_event_webhooks(extension_support, era)
     |> remove_task_extensions()
   end
 
@@ -7210,11 +7263,20 @@ defmodule AttestoMCP.Server do
     |> Enum.reduce(capabilities, &put_extension_default(&2, &1, %{}))
   end
 
+  # The extension is `extensions["io.modelcontextprotocol/events"]`. ChatGPT
+  # looks for webhook support in a top-level `events` capability, as an earlier
+  # draft had it.
+  defp put_event_webhooks(capabilities, %{event_webhooks?: true}, @modern),
+    do: put_capability_defaults(capabilities, "events", %{})
+
+  defp put_event_webhooks(capabilities, _extension_support, _era), do: capabilities
+
   defp extension_support(definitions) do
     %{
       apps?: definitions |> Map.fetch!(:tool) |> Map.values() |> Apps.catalog?(),
       skills?: map_size(Map.fetch!(definitions, :skill)) > 0,
       events?: map_size(Map.fetch!(definitions, :event)) > 0,
+      event_webhooks?: webhook_events(Map.values(Map.fetch!(definitions, :event))) != [],
       methods:
         definitions
         |> Map.fetch!(:method)
@@ -7222,6 +7284,32 @@ defmodule AttestoMCP.Server do
         |> Enum.uniq()
         |> Enum.sort()
     }
+  end
+
+  defp webhook_events(events), do: Enum.filter(events, &("webhook" in &1.delivery))
+
+  defp start_event_webhooks(opts, namespace) do
+    case opts[:event_webhooks] do
+      nil ->
+        nil
+
+      config ->
+        server = self()
+
+        webhooks =
+          Map.merge(config, %{
+            namespace: namespace,
+            request_timeout_ms: opts[:request_timeout],
+            telemetry_metadata: opts[:telemetry_metadata]
+          })
+
+        {:ok, dispatcher} =
+          EventWebhooks.Dispatcher.start_link(server, webhooks, fn ->
+            GenServer.call(server, :webhook_event_names)
+          end)
+
+        EventWebhooks.Dispatcher.webhooks(dispatcher)
+    end
   end
 
   defp put_extension_default(capabilities, id, defaults) do
@@ -7341,14 +7429,16 @@ defmodule AttestoMCP.Server do
     }
   end
 
-  defp registry_options(opts),
-    do:
-      Keyword.take(opts, [
-        :max_json_bytes,
-        :display_text_policy,
-        :max_definition_bytes,
-        :max_catalog_bytes
-      ])
+  defp registry_options(opts) do
+    opts
+    |> Keyword.take([
+      :max_json_bytes,
+      :display_text_policy,
+      :max_definition_bytes,
+      :max_catalog_bytes
+    ])
+    |> Keyword.put(:event_webhooks, not is_nil(opts[:event_webhooks]))
+  end
 
   defp json_budget_opts(opts) when is_list(opts) do
     max_bytes =

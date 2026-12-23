@@ -489,7 +489,7 @@ can be added independently when the application needs them:
 | Receive application metadata alongside validated identity | `context.request_meta` | [Request metadata](docs/usage.md#request-metadata) |
 | Publish server identity and schema dialects | `server_icons`, `export_schema_dialect` | [Identity](docs/usage.md#server-identity-and-icons), [dialects](docs/usage.md#json-schema-dialects) |
 | Set bounded freshness hints for modern clients | `cache_policy` and resource `cache:` | [Cache hints](docs/usage.md#cache-hints) |
-| Tell clients about changes in your application | MCP Events, by polling or over a stream (beta) | [Events](docs/usage.md#serving-mcp-events) |
+| Tell clients about changes in your application | MCP Events, by polling, over a stream or by webhook (beta) | [Events](docs/usage.md#serving-mcp-events) |
 | Serve request methods of your own MCP extension | `register_method/3` with required scopes | [Extension methods](docs/usage.md#extension-methods) |
 | Ask for user input or approvals, or stream updates | Multi-round requests, URL elicitation, subscriptions | [Interactive requests](docs/usage.md#modern-subscriptions-and-interactive-requests) |
 | Operate across restarts or several nodes | Durable stores, routing, and shared signing secrets | [Sessions and startup](docs/usage.md#atomic-startup-telemetry-and-durable-sessions) |

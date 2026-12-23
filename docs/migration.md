@@ -1,5 +1,28 @@
 # Migration runbook
 
+## Unreleased: webhook delivery for MCP Events
+
+Webhook delivery is off until you pass `:event_webhooks` to the server and offer
+`:webhook` on an event type. Without them no migration is needed and existing
+event types work as before. To turn it on:
+
+1. Generate and run the table's migration. It only adds a table, so nodes on
+   the previous version keep working:
+
+   ```bash
+   mix attesto_mcp_server.gen.migration --repo MyApp.Repo --event-subscriptions
+   mix ecto.migrate
+   ```
+
+2. Add `{:mint, ">= 1.12.1 and < 2.0.0"}` and a 32-byte encryption key.
+3. Deploy `:event_webhooks` and add `:webhook` to the `:delivery` of your event
+   types. During the deploy a client may reach a node that does not offer it yet
+   and get `Unsupported`. Such nodes leave existing subscriptions alone.
+
+To turn it off, remove `:webhook` from the event types and restart. Remaining
+subscriptions are not delivered; drop the table when no node uses it. See
+[webhook delivery](usage.md#webhook-delivery).
+
 ## 3.20 Plug 1.21 and opt-in extensions
 
 Version 3.20 requires `plug >= 1.21.0 and < 2.0.0`. Plug 1.21.0 lowers defaults
