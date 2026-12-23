@@ -16,15 +16,33 @@
 - `AttestoMCP.Server.API.register_method/3` adds a request method for an MCP
   extension of your own. Each method declares its extension and at least one
   required scope, and HTTP callers without it get a step-up challenge.
+- Event and extension-method registrations reject unknown definition keys, so a
+  misspelled `required_scopes` cannot register an open definition.
 - `scope_map` accepts `events/list`, `events/poll` and `events/stream`, and
   `scope_policy` accepts them too.
 
 ### Security
 
+- A static resource the caller may not read now shadows a matching URI template
+  for every spelling the template treats as the same resource. Before, only
+  percent-encoded unreserved characters were covered. With a restricted static
+  `app://files/a@b` and a looser template `app://files/{name}`, reading
+  `app://files/a%40b` ran the template's handler with `name` set to `a@b`.
+  `x%2Fy` for `x/y` under `{+path}`, a raw space for `%20`, and reordered query
+  parameters did the same. Hosts were exposed when the template's handler did
+  not check access to the object itself. Resource-updated notifications resolve
+  their required scopes the same way.
 - Requires `plug >= 1.21.0 and < 2.0.0` (was `>= 1.20.6`). Plug 1.21.0 fixes
   uploaded files being readable by other local users (CVE-2026-155471). It also
   lowers the default `Plug.Parsers` limits for the whole application; see the
   [migration notes](docs/migration.md).
+
+### Behavior change
+
+- Before, a request that spelled a static resource's URI differently could be
+  answered by a matching URI template. After, the static resource answers: a
+  caller who may read it gets its handler, and any other caller gets the
+  unknown-resource error.
 
 ## [3.19.0] - 2026-12-16
 

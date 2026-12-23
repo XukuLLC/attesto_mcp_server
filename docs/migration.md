@@ -14,6 +14,11 @@ that affect the rest of your application:
 Set `:length` and `:file_length` in your endpoint if you accept larger
 requests. MCP requests are not affected; they use `max_body_bytes`.
 
+A static resource now also answers for other spellings of its URI that used to
+reach a matching template. Callers who may read the static resource get its
+handler instead of the template's, and other callers get the unknown-resource
+error. See the CHANGELOG.
+
 MCP Events and extension methods are off until you register an event type or a
 method. No storage migration is required. During a rolling deploy, a client may
 reach a node that does not offer them yet and get `-32601`.
@@ -829,7 +834,10 @@ percent-encoding) before static lookup and template matching. Exact static
 lookup wins in both default mode and `:selected_definition` mode: when a
 registered static resource matches the normalized URI and the caller is denied
 access to it, that static resource still shadows any matching template instead
-of falling through. The first matching template in deterministic identity order
+of falling through. The same holds when a template would resolve the request to
+the same variables as the static resource's own URI, for example `a%40b` for
+`a@b`, `x%2Fy` for `x/y` under `{+path}`, or reordered query parameters. The
+first matching template in deterministic identity order
 handles URIs with no static match. A template handler receives the original URI
 and its decoded `params`.
 Keep completion registrations tied to an explicit prompt or resource-template

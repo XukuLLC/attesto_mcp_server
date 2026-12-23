@@ -138,6 +138,7 @@ defmodule AttestoMCP.Server.ExtensionMethodsTest do
           %{extension: "io.modelcontextprotocol/tasks"},
           %{handler: nil},
           %{name: "tools/call"},
+          %{authorise: fn _context -> false end},
           %{params_schema: %{"type" => 1}}
         ] do
       assert {:error, _} = API.register_method(server, @method, Map.merge(definition, bad))

@@ -4088,8 +4088,17 @@ defmodule AttestoMCP.Server do
                 {{:ok, [[]]}, UriTemplate.new_budget()},
                 fn definition, {_result, budget} ->
                   case UriTemplate.match(definition[:uri_template], normalized_uri, budget) do
-                    {:ok, _params, budget} ->
-                      {:halt, {definition_scope_sets(definition), budget}}
+                    {:ok, params, budget} ->
+                      template = definition[:uri_template]
+
+                      owner =
+                        Enum.find(
+                          resources,
+                          definition,
+                          &UriTemplate.same_resource?(template, &1.uri, params)
+                        )
+
+                      {:halt, {definition_scope_sets(owner), budget}}
 
                     {:error, budget} ->
                       {:cont, {{:ok, [[]]}, budget}}
@@ -6047,22 +6056,37 @@ defmodule AttestoMCP.Server do
   defp resource_candidate(registry, uri, context, selected_policy?) do
     case Registry.candidates(registry, :resource, uri) do
       [] ->
-        find_resource_template(
-          Registry.list(registry, :template),
-          uri,
-          context,
-          selected_policy?,
-          UriTemplate.new_budget()
-        )
+        with {:ok, {template, params}} <-
+               find_resource_template(
+                 Registry.list(registry, :template),
+                 uri,
+                 context,
+                 selected_policy?,
+                 UriTemplate.new_budget()
+               ) do
+          case equivalent_statics(registry, template, uri, params) do
+            [] -> {:ok, {template, params}}
+            statics -> static_candidate(statics, context, selected_policy?)
+          end
+        end
 
       candidates ->
-        case Enum.find(candidates, fn resource ->
-               selected_policy? or visible?(resource, context)
-             end) do
-          resource when is_map(resource) -> {:ok, {resource, %{}}}
-          nil -> {:ok, nil}
-        end
+        static_candidate(candidates, context, selected_policy?)
     end
+  end
+
+  # A static resource answers for its URI even when the caller may not read it.
+  defp static_candidate(resources, context, selected_policy?) do
+    case Enum.find(resources, &(selected_policy? or visible?(&1, context))) do
+      resource when is_map(resource) -> {:ok, {resource, %{}}}
+      nil -> {:ok, nil}
+    end
+  end
+
+  defp equivalent_statics(registry, template, uri, params) do
+    registry
+    |> Registry.candidates(:equivalent_resource, UriTemplate.equivalence_key(uri))
+    |> Enum.filter(&UriTemplate.same_resource?(template.uri_template, &1.uri, params))
   end
 
   defp find_resource_template(templates, uri, context, selected_policy?, budget) do

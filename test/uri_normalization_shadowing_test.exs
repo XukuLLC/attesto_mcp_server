@@ -286,6 +286,152 @@ defmodule AttestoMCP.Server.URINormalizationShadowingTest do
     end
   end
 
+  describe "spellings a template resolves to the same variables" do
+    # {static URI, template, spellings of the static, a different resource}
+    @cases [
+      {"app://f/a@b", "app://f/{name}", ["app://f/a%40b", "app://f/%61%40b"], "app://f/a%40c"},
+      {"app://f/a%40b", "app://f/{name}", ["app://f/a@b"], "app://f/b@a"},
+      {"app://f/a%20b", "app://f/{name}", ["app://f/a b"], "app://f/a+b"},
+      {"app://f/x/y", "app://f/{+path}", ["app://f/x%2Fy", "app://f/x%2fy"], "app://f/y/x"},
+      {"app://f/r@1/v:2", "app://f/{r}/{v}", ["app://f/r%401/v%3A2"], "app://f/v:2/r@1"},
+      {"app://q?a=1&b=2", "app://q{?a,b}", ["app://q?b=2&a=1", "app://q?a=%31&b=2"],
+       "app://q?a=2&b=1"},
+      {"app://q?a=x%20y", "app://q{?a}", ["app://q?a=x+y"], "app://q?a=x%2By"},
+      {"app://q?a=1&b=2", "app://q{?p*}", ["app://q?b=2&a=1"], "app://q?a=1%26b%3D2"}
+    ]
+
+    for {{static, template, spellings, other}, index} <- Enum.with_index(@cases) do
+      test "#{index}: #{static} under #{template}" do
+        static = unquote(static)
+        spellings = unquote(spellings)
+        other = unquote(other)
+        {:ok, server} = Server.start_link([])
+
+        :ok =
+          Server.register_resource(server, "static", %{
+            uri: static,
+            required_scopes: [@reports],
+            handler: fn _, _ -> text("static") end
+          })
+
+        :ok =
+          Server.register_resource_template(server, unquote(template), %{
+            required_scopes: [@documents],
+            handler: fn _, _ -> text("template") end
+          })
+
+        for uri <- [static | spellings], policy <- [nil, :selected] do
+          assert {uri, "refused"} == {uri, read(server, uri, [@documents], policy)}
+          assert {uri, "static"} == {uri, read(server, uri, [@documents, @reports], policy)}
+        end
+
+        assert "template" == read(server, other, [@documents], nil)
+      end
+    end
+
+    test "resource notifications use the static resource's scopes for every spelling" do
+      {:ok, server} = Server.start_link([])
+
+      :ok =
+        Server.register_resource(server, "static", %{
+          uri: "app://f/a@b",
+          required_scopes: [@reports],
+          handler: fn _, _ -> text("static") end
+        })
+
+      :ok =
+        Server.register_resource_template(server, "app://f/{name}", %{
+          required_scopes: [@documents],
+          handler: fn _, _ -> text("template") end
+        })
+
+      uri = "app://f/a%40b"
+
+      for {scopes, delivered?} <- [{[@documents], false}, {[@reports], true}] do
+        id = :erlang.unique_integer([:positive])
+
+        {^id, _acknowledged} =
+          Server.dispatch(
+            server,
+            %{
+              kind: :request,
+              id: id,
+              method: "subscriptions/listen",
+              params: %{
+                "notifications" => %{"resourceSubscriptions" => [uri]},
+                "_meta" => %{
+                  "io.modelcontextprotocol/protocolVersion" => @modern,
+                  "io.modelcontextprotocol/clientCapabilities" => %{}
+                }
+              }
+            },
+            %{principal: "user", scopes: [AttestoMCP.Scopes.resources_read() | scopes]},
+            version: @modern,
+            owner: self()
+          )
+
+        flush()
+
+        :ok = Server.publish(server, %{"type" => "resourceUpdated", "uri" => uri})
+
+        received? =
+          receive do
+            message -> inspect(message) =~ "resources/updated"
+          after
+            300 -> false
+          end
+
+        assert {scopes, delivered?} == {scopes, received?}
+        Server.close_subscription(server, id, self())
+        flush()
+      end
+    end
+  end
+
+  defp flush do
+    receive do
+      _ -> flush()
+    after
+      50 -> :ok
+    end
+  end
+
+  defp text(text), do: {:ok, %{"contents" => [%{"uri" => "app://x", "text" => text}]}}
+
+  # `:selected` is the selected-definition policy, where the transport's
+  # authorizer decides instead of the visibility filter.
+  defp read(server, uri, scopes, policy) do
+    authorizer =
+      if policy == :selected,
+        do: fn required -> if required -- scopes == [], do: :ok, else: :error end
+
+    {1, response} =
+      Server.dispatch(
+        server,
+        %{
+          kind: :request,
+          id: 1,
+          method: "resources/read",
+          params: %{
+            "uri" => uri,
+            "_meta" => %{
+              "io.modelcontextprotocol/protocolVersion" => @modern,
+              "io.modelcontextprotocol/clientCapabilities" => %{}
+            }
+          }
+        },
+        %{principal: "user", scopes: scopes},
+        version: @modern,
+        definition_authorizer: authorizer
+      )
+
+    case response do
+      %{"result" => %{"contents" => [%{"text" => text}]}} -> text
+      %{"error" => %{"code" => -32_602}} -> "refused"
+      other -> other
+    end
+  end
+
   defp token(config, scopes) do
     AttestoMCP.Test.Factory.access_token(config, scopes: scopes)
   end
