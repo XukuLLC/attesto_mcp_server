@@ -2,7 +2,7 @@
 
 ## Declared dependency floors
 
-These are the direct requirements in the 3.19.0 Hex package. The archive
+These are the direct requirements in the 3.20.0 Hex package. The archive
 omits `mix.lock`, so generate a release SBOM from the dependency graph
 resolved for your build.
 
