@@ -276,10 +276,12 @@ defmodule AttestoMCP.Server.EventSubscriptionStore.EctoTest do
     holder = Enum.find([one, two], &(lease_owner(&1) == holder_id))
     other = if holder == one, do: two, else: one
 
-    # The holder freezes, as a partitioned or paused node does.
+    # The holder freezes, as a paused node does: its worker, and the dispatcher
+    # that would otherwise compete for the lease when it ends.
     dispatcher = :sys.get_state(holder).event_webhooks.dispatcher
     [{_, worker, _, _}] = DynamicSupervisor.which_children(:sys.get_state(dispatcher).workers)
     :erlang.suspend_process(worker)
+    :erlang.suspend_process(dispatcher)
     Agent.update(log, &(&1 ++ ["after"]))
     assert receive_ids(1) == ["after"]
     assert %{rows: [[new_id]]} = Repo.query!("SELECT lease_owner FROM #{@table}")
@@ -289,6 +291,7 @@ defmodule AttestoMCP.Server.EventSubscriptionStore.EctoTest do
     ref = Process.monitor(worker)
     Agent.update(log, &(&1 ++ ["later"]))
     :erlang.resume_process(worker)
+    :erlang.resume_process(dispatcher)
     assert receive_ids(1) == ["later"]
     assert_receive {:DOWN, ^ref, :process, _, :normal}, 5_000
     refute_receive {:webhook, _}, 300
