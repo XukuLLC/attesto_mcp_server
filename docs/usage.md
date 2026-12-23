@@ -2347,17 +2347,134 @@ end
 ```
 
 - The server keeps no event history. The source must be able to read events
-  after a cursor, for example from a table with an increasing key. Every result
-  needs a cursor.
+  after a cursor. An increasing database key alone is not a safe cursor when
+  several transactions write; see [below](#cursors-from-a-database-table).
+- Every result needs a cursor, though the protocol allows `null` for sources
+  that cannot replay. If your source keeps its events only in memory, return a
+  position in that memory, and treat positions from before a restart as cursors
+  you cannot use.
 - A `nil` cursor means "start from now". Return the current position and no
   events. Check access first: this is how most subscriptions start.
 - The request also has `:max_age_ms` (or `nil`) and `:mode`. When
   `:max_age_ms` or your own retention skips events, return `truncated: true`.
   `:mode` is `:poll`, `:push` or `:webhook`.
+- Clients can send any string as a cursor. For one you cannot use, because it is
+  malformed or is ahead of your data after a restore, return the current position
+  with no events and `truncated: true`. The client then knows it may have missed
+  events and continues from there. Do not return an error, and do not read on
+  from a position that is ahead: new events up to it would be skipped silently.
+- `{:error, :forbidden}` refuses the subscription. For any other failure the
+  client may read, return `{:error, AttestoMCP.Server.Result.error("Incident
+  feed is offline", "feed_offline")}`. Every other reason, including
+  `{:error, "text"}`, becomes a generic internal error so that private details
+  do not leak. An error on an open stream is sent to the client and the handler
+  runs again. A webhook client is not told; the run is repeated.
 - Use the source's stable ID as `:event_id`. Delivery is at least once, and
   clients deduplicate on it. Give each event its own `:cursor` when you can, so
   a client that disconnects in the middle of a batch repeats fewer events.
-- A run returns at most 100 events.
+- A run returns at most 100 events. An `:event_id` is at most 256 bytes, and a
+  cursor at most 4,096.
+
+**Invalid results.** The server checks every batch, and one invalid event refuses
+all of it, because skipping the event would lose it without anyone knowing. The
+cursor does not move, so the next run meets the same event: polls keep failing, a
+push stream sends an error every five seconds, and a webhook delivers nothing
+more. Attach a handler to the telemetry event that says which event it was:
+
+```elixir
+:telemetry.attach(
+  "mcp-invalid-events",
+  [:attesto_mcp_server, :event, :invalid_result],
+  fn _event, _measurements, metadata, _config ->
+    metadata = Map.take(metadata, [:primitive_identity, :reason, :event_id, :detail])
+    Logger.error("invalid MCP event: " <> inspect(metadata))
+  end,
+  nil
+)
+```
+
+`:primitive_identity` is the event type. `:reason` is one of
+`:event_id_invalid`, `:event_timestamp_invalid`, `:event_cursor_invalid`,
+`:event_meta_invalid`, `:event_data_invalid`, `:payload_schema_mismatch` and
+`:event_invalid` for one event, and `:batch_invalid`, `:events_invalid`,
+`:too_many_events`, `:events_without_cursor`, `:batch_cursor_invalid`,
+`:truncated_invalid`, `:has_more_invalid` and `:next_poll_ms_invalid` for the
+batch. `:event_id` is the ID your handler gave the event, and for
+`:payload_schema_mismatch` `:detail` lists the failing fields without their
+values, such as `/id: type`. Correct the data or the schema, or leave the event
+out and return `truncated: true` so that clients know.
+
+**Auditing subscriptions.** `:opening` in the request is `true` on the run that
+opens a subscription, and `false` on the later runs of that stream or webhook:
+
+```elixir
+def events(%{opening: true} = request, context) do
+  MyApp.Audit.subscribed(context.principal, request.arguments, request.mode)
+  # ...
+end
+```
+
+- A push client opens a new stream whenever it reconnects, at least every
+  `subscription_timeout`. With a `nil` cursor it starts a subscription; with a
+  saved cursor it resumes one.
+- For a webhook, refreshing an existing subscription does not run the handler
+  with `:opening`. The run comes before the endpoint is checked, so the
+  subscription can still be refused after it.
+- A poll is `:opening` only when its cursor is `nil`. The server keeps no state
+  between polls, so it cannot tell a client that resumes from a saved cursor
+  from one that never stopped.
+
+For exactly one entry per subscription, insert the entry under a unique key,
+such as the principal, event type and arguments, and ignore conflicts.
+
+##### Cursors from a database table
+
+A sequence gives out keys in the order of the inserts, not of the commits. If
+transaction A takes id 1 and transaction B takes id 2 and commits first, a reader
+sees 2, moves its cursor past it, and never sees 1.
+
+Make the order of the ids the order of the commits by letting one writer at a
+time through, from before the insert until its commit:
+
+```elixir
+Repo.transaction(fn ->
+  # ... other work, so the lock is held briefly ...
+  Repo.query!("SELECT pg_advisory_xact_lock(hashtext('incident_events'))")
+  Repo.insert!(%IncidentEvent{incident_id: incident.id})
+end)
+```
+
+PostgreSQL releases the lock after the commit is visible. Every writer to the
+table has to take it before the id is assigned, and the sequence must keep its
+default `CACHE 1`.
+
+If writers cannot wait for each other, store the writing transaction in a column
+`xid xid8 NOT NULL DEFAULT pg_current_xact_id()`, order by `(xid, id)`, use both
+as the cursor, and read only rows with
+`xid < pg_snapshot_xmin(pg_current_snapshot())`. The cost is delay: a writing
+transaction left open in any database on the PostgreSQL server holds back every
+event after it.
+
+The cursor and its checks for the first pattern:
+
+```elixir
+defp batch(%{cursor: nil}), do: %{events: [], cursor: to_string(latest_id())}
+
+defp batch(%{cursor: cursor} = request) do
+  latest = latest_id()
+
+  case Integer.parse(cursor) do
+    {id, ""} when id >= 0 and id <= latest -> read_after(id, request)
+    _ -> %{events: [], cursor: to_string(latest), truncated: true}
+  end
+end
+
+defp latest_id, do: Repo.aggregate(IncidentEvent, :max, :id) || 0
+```
+
+If you delete old rows, keep the newest one so that `latest_id/0` does not go
+back to 0, and return `truncated: true` for a cursor older than the oldest row
+you deleted.
 
 **Push.** For an open `events/stream` the server runs the handler every
 `:next_poll_ms` from its last result, or every `event_poll_ms` (default
@@ -2736,6 +2853,8 @@ stable event contract is:
   `subscription/suppressed`, and `subscription/backpressure`.
 * `event_webhook/subscription`, `event_webhook/verification`, and
   `event_webhook/delivery`, for [webhook delivery](#webhook-delivery).
+* `event/invalid_result`, for an [event handler result](#serving-mcp-events) the
+  server refused. It is the one event that carries an `:event_id`.
 * `cache/choice`, `cache/invalidation`, `session/open`, `session/close`,
   `session_store/failure`, `session_store/cleanup/start`,
   `session_store/cleanup/stop`, `client_ip/exception`, and

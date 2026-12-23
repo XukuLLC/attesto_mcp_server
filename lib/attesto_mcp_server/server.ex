@@ -5503,7 +5503,7 @@ defmodule AttestoMCP.Server do
   end
 
   defp poll_event(params, mode, context, runtime, opts) do
-    event_opts = event_opts(runtime)
+    event_opts = Keyword.put(event_opts(runtime), :event_continuing, continuing?(opts))
     policy_opts = list_options(runtime.opts, opts)
 
     with {:ok, event} <- selected_event(params["name"], context, runtime, policy_opts, opts),
@@ -5519,6 +5519,9 @@ defmodule AttestoMCP.Server do
     end
   end
 
+  # A later run of a stream or webhook that is already open.
+  defp continuing?(opts), do: :continue in [opts[:event_stream], opts[:event_webhook]]
+
   # An event type the caller may not use looks unregistered, as tools do. On a
   # stream or webhook that is already open the client knows the type exists, and
   # learns that its access ended.
@@ -5528,7 +5531,7 @@ defmodule AttestoMCP.Server do
       {:ok, event}
     else
       false ->
-        if :continue in [opts[:event_stream], opts[:event_webhook]],
+        if continuing?(opts),
           do: {:error, Error.forbidden()},
           else: {:error, Error.event_not_found()}
 

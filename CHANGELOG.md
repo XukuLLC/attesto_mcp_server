@@ -21,6 +21,24 @@
   `events/unsubscribe`, and `rate_limits` accepts `webhook_verifications`.
 - `event_webhook/subscription`, `event_webhook/verification` and
   `event_webhook/delivery` telemetry events.
+- Event handler requests have `:opening`, which is `true` on the run that opens a
+  subscription. A host can use it to record subscriptions rather than runs.
+- `[:attesto_mcp_server, :event, :invalid_result]` telemetry names the event that
+  made the server refuse a handler's batch and why. Such an event holds its
+  subscription at the same cursor until the handler stops returning it, and the
+  client's `invalid_event_result` error did not say which event it was.
+- `AttestoMCP.Server.Test.list_events/2` and `poll_event/4`.
+
+### Documentation
+
+- The Events guide suggested an increasing table key as a cursor. With
+  concurrent writers that loses events: a row can commit after one with a higher
+  key that a reader has already passed. If you followed it, see
+  [cursors from a database table](docs/usage.md#cursors-from-a-database-table)
+  for two safe patterns.
+- `register_event/3` states the 256-byte limit on `:event_id`.
+- How a handler answers a cursor it cannot use and returns an error the client
+  can read, and how to raise Plug 1.21's body limits per parser.
 
 ## [3.20.0] - 2026-12-23
 

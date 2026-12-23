@@ -503,7 +503,8 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
 
       Process.sleep(200)
       requests = for {:handler, request, _context} <- flush(), do: request
-      assert %{mode: :webhook, cursor: "0", max_age_ms: 60_000} = hd(requests)
+      assert %{mode: :webhook, cursor: "0", max_age_ms: 60_000, opening: true} = hd(requests)
+      refute Enum.any?(tl(requests), & &1.opening)
       assert %{cursor: "0", max_age_ms: age} = Enum.at(requests, 1)
       assert age in 60_000..62_000
       assert %{cursor: "2", max_age_ms: nil} = List.last(requests)

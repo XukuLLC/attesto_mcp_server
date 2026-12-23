@@ -94,6 +94,8 @@ defmodule AttestoMCP.Server.EventsTest do
     response
   end
 
+  defp invalid_result, do: [:attesto_mcp_server, :event, :invalid_result]
+
   defp meta do
     %{
       "_meta" => %{
@@ -228,6 +230,54 @@ defmodule AttestoMCP.Server.EventsTest do
                call(server, "events/subscribe", name)["error"]
     end
 
+    test "a poll is an opening run only when it starts from now", %{log: log} do
+      server = start(log)
+      name = %{"name" => "incident.created"}
+
+      call(server, "events/poll", name)
+      assert_receive {:handler, %{opening: true, cursor: nil}, _}
+      call(server, "events/poll", Map.put(name, "cursor", "0"))
+      assert_receive {:handler, %{opening: false, cursor: "0"}, _}
+    end
+
+    test "a handler can return an error the client may read", %{log: log} do
+      server = start(log)
+      fail_with(log, AttestoMCP.Server.Result.error("Feed is offline", "feed_offline"))
+
+      error = call(server, "events/poll", %{"name" => "incident.created"})["error"]
+      assert inspect(error) =~ "Feed is offline"
+      assert inspect(error) =~ "feed_offline"
+    end
+
+    test "the test helpers list and poll event types", %{log: log} do
+      server = start(log)
+      opts = [scopes: [@scope]]
+
+      assert %{"result" => %{"events" => [%{"name" => "incident.created"}]}} =
+               AttestoMCP.Server.Test.list_events(server, opts)
+
+      assert %{"result" => %{"events" => [], "cursor" => "0"}} =
+               AttestoMCP.Server.Test.poll_event(server, "incident.created", %{}, opts)
+
+      append(log, ["a", "b"])
+
+      assert %{"result" => %{"events" => [%{"eventId" => "evt_a"}], "hasMore" => true}} =
+               AttestoMCP.Server.Test.poll_event(
+                 server,
+                 "incident.created",
+                 %{"service" => "api"},
+                 opts ++ [cursor: "0", max_events: 1, max_age_ms: 60_000]
+               )
+
+      assert_receive {:handler, %{max_age_ms: 60_000, arguments: %{"service" => "api"}}, _}
+
+      assert_raise ArgumentError, ~r/events\/poll is defined only/, fn ->
+        AttestoMCP.Server.Test.poll_event(server, "incident.created", %{},
+          protocol_version: "2025-11-25"
+        )
+      end
+    end
+
     test "a type without a mode refuses that mode", %{log: log} do
       server = start(log, %{delivery: [:push]})
 
@@ -260,6 +310,55 @@ defmodule AttestoMCP.Server.EventsTest do
                    "cursor" => cursor,
                    "maxEvents" => 1
                  })["error"]
+      end
+    end
+
+    test "telemetry names the event that made a batch invalid" do
+      ref = :telemetry_test.attach_event_handlers(self(), [name = invalid_result()])
+      on_exit(fn -> :telemetry.detach(ref) end)
+      good = %{event_id: "good", data: %{"id" => "x"}}
+
+      for {batch, expected} <- [
+            {[good, %{good | event_id: String.duplicate("e", 257)}],
+             %{reason: :event_id_invalid, event_id: String.duplicate("e", 256)}},
+            {[good, %{event_id: 7, data: %{"id" => "x"}}],
+             %{reason: :event_id_invalid, event_id: nil}},
+            {[good, %{event_id: "bad", data: %{"id" => "private", "n" => "private"}}],
+             %{reason: :payload_schema_mismatch, event_id: "bad", detail: "/n: type"}},
+            {[%{good | data: "text"}], %{reason: :event_data_invalid, event_id: "good"}},
+            {[Map.put(good, :timestamp, "today")],
+             %{reason: :event_timestamp_invalid, event_id: "good"}},
+            {[Map.put(good, :cursor, "")], %{reason: :event_cursor_invalid, event_id: "good"}},
+            {[Map.put(good, :_meta, 1)], %{reason: :event_meta_invalid, event_id: "good"}},
+            {[:nope], %{reason: :event_invalid}},
+            {:nope, %{reason: :events_invalid}},
+            {List.duplicate(good, 101), %{reason: :too_many_events}}
+          ] do
+        {:ok, server} = Server.start_link(telemetry_metadata: %{mount: "a"})
+
+        :ok =
+          API.register_event(server, "e", %{
+            payload_schema: %{
+              "type" => "object",
+              "properties" => %{"n" => %{"type" => "integer"}},
+              "required" => ["id"]
+            },
+            handler: fn _, _ -> {:ok, %{events: batch, cursor: "2"}} end
+          })
+
+        assert %{"code" => -32_603, "data" => data} =
+                 call(server, "events/poll", %{"name" => "e", "cursor" => "1"})["error"]
+
+        assert data == %{"reason" => "invalid_event_result"}
+        assert_receive {^name, ^ref, %{count: 1}, metadata}
+
+        assert Map.take(metadata, [:reason, :event_id, :detail]) == expected
+
+        assert %{primitive_type: :event, primitive_identity: "e", method: "events/poll"} =
+                 metadata
+
+        assert metadata.mount == "a"
+        refute inspect(metadata) =~ "private"
       end
     end
 
@@ -325,7 +424,9 @@ defmodule AttestoMCP.Server.EventsTest do
     test "a stream resumes from its cursor and delivers in order", context do
       append(context.log, ["a", "b"])
       stream = open(context, %{"cursor" => "0", "heartbeatMs" => 1})
-      assert_receive {:handler, %{cursor: "0", mode: :push}, _}, 1_000
+      # A resumed stream opens too. Only its first run says so.
+      assert_receive {:handler, %{cursor: "0", mode: :push, opening: true}, _}, 1_000
+      assert_receive {:handler, %{cursor: "2", mode: :push, opening: false}, _}, 1_000
 
       # Without a signal the next run is 200 ms away, set by next_poll_ms.
       append(context.log, ["c"])

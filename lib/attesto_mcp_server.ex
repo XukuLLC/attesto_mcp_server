@@ -370,20 +370,32 @@ defmodule AttestoMCP.Server.API do
   option; see [Webhook delivery](usage.md#webhook-delivery).
 
   The handler receives the request and the handler context. The request has
-  `:arguments`, `:cursor`, `:max_age_ms`, `:max_events` and `:mode` (`:poll`,
-  `:push` or `:webhook`). It returns `{:ok, batch}`:
+  `:arguments`, `:cursor`, `:max_age_ms`, `:max_events`, `:mode` (`:poll`,
+  `:push` or `:webhook`) and `:opening`, which is `true` on the run that opens a
+  subscription. It returns `{:ok, batch}`:
 
     * `:events` - up to `:max_events` events after `:cursor`, oldest first. Each
       has `:event_id`, `:timestamp` (a `DateTime` or an ISO 8601 string) and
       `:data`, and may have its own `:cursor` and `:_meta`. Use the source
-      system's stable ID as `:event_id`, since clients deduplicate on it.
+      system's stable ID as `:event_id`, since clients deduplicate on it. It is
+      a string of 1 to 256 bytes. `:data` has to match `:payload_schema`.
     * `:cursor` - the position after those events. Required.
     * `:has_more` - `true` when more events are ready now.
     * `:truncated` - `true` when events after the given cursor were skipped.
     * `:next_poll_ms` - when to ask again; `:event_poll_ms` by default.
 
+  One invalid event refuses the whole batch. The cursor does not move, so the
+  subscription stays at that event until the handler returns something valid. The
+  `[:attesto_mcp_server, :event, :invalid_result]` telemetry event names the event
+  and the reason; see [Serving MCP Events](usage.md#serving-mcp-events).
+
   A `nil` request cursor means "start from now": return the current cursor and
-  no events.
+  no events. For a cursor you cannot use, return the current cursor, no events
+  and `truncated: true`.
+
+  Return `{:error, AttestoMCP.Server.Result.error(message, code)}` for a failure
+  the client may read. Any other error reason is reported as a generic internal
+  error.
 
   All delivery modes use the same handler. For a push stream or a webhook the
   server runs it every `:next_poll_ms`, and at once after `notify_event/2`. Each

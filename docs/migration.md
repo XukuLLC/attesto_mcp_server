@@ -34,8 +34,20 @@ that affect the rest of your application:
   8 MB by default. If you set only `:length`, Plug uses it for both and logs a
   warning.
 
-Set `:length` and `:file_length` in your endpoint if you accept larger
-requests. MCP requests are not affected; they use `max_body_bytes`.
+If you accept larger requests, set the limits per parser:
+
+```elixir
+plug Plug.Parsers,
+  parsers: [
+    :urlencoded,
+    {:multipart, length: 1_000_000, file_length: 20_000_000},
+    {:json, length: 8_000_000}
+  ],
+  json_decoder: Phoenix.json_library()
+```
+
+A `:length` beside `:parsers` applies to every parser, so it also raises the
+limit for urlencoded bodies, which was 1 MB before and still is. MCP requests are not affected; they use `max_body_bytes`.
 
 A static resource now also answers for other spellings of its URI that used to
 reach a matching template. Callers who may read the static resource get its

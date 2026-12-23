@@ -9,7 +9,7 @@ defmodule AttestoMCP.Server.Events do
   # way, so all modes share argument validation, authorization, limits and
   # timeouts, and the server keeps no event history.
 
-  alias AttestoMCP.Server.{Error, Handlers, Output, Schema}
+  alias AttestoMCP.Server.{Error, Handlers, Output, Schema, Telemetry}
 
   @extension "io.modelcontextprotocol/events"
   @subscription_id "io.modelcontextprotocol/subscriptionId"
@@ -112,10 +112,16 @@ defmodule AttestoMCP.Server.Events do
            # A null cursor already means "now", so there is no replay to bound.
            max_age_ms: if(is_nil(cursor), do: nil, else: max_age),
            max_events: min(max_events || @max_batch, @max_batch),
-           mode: mode
+           mode: mode,
+           opening: opening?(mode, cursor, opts[:event_continuing])
          }}
     end
   end
+
+  # A stream or a webhook has one run that opens it. Polls keep no state on the
+  # server, so only one that starts from now is known to be a client's first.
+  defp opening?(:poll, cursor, _continuing), do: is_nil(cursor)
+  defp opening?(_mode, _cursor, continuing), do: continuing != true
 
   @doc false
   def poll(definition, request, context, opts) do
@@ -124,27 +130,42 @@ defmodule AttestoMCP.Server.Events do
            request,
            Handlers.identity_context(context, :event, definition)
          ) do
-      {:ok, batch} -> batch_result(batch, definition, request, opts)
-      {:error, :forbidden} -> {:error, Error.forbidden()}
-      {:error, reason} -> {:error, {:handler, reason}}
-      _ -> invalid_batch()
+      {:ok, batch} ->
+        with {:error, failure} <- batch_result(batch, definition, request, opts) do
+          Telemetry.invalid_event_result(definition.name, context, failure)
+          {:error, Error.internal(%{"reason" => "invalid_event_result"})}
+        end
+
+      {:error, :forbidden} ->
+        {:error, Error.forbidden()}
+
+      {:error, reason} ->
+        {:error, {:handler, reason}}
+
+      _ ->
+        Telemetry.invalid_event_result(definition.name, context, %{reason: :batch_invalid})
+        {:error, Error.internal(%{"reason" => "invalid_event_result"})}
     end
   end
 
-  defp batch_result(batch, definition, request, opts) when is_map(batch) do
-    batch = if is_struct(batch), do: %{}, else: batch
+  # A failure is `%{reason: atom}`, with `:event_id` when one event caused it and
+  # `:detail` when its data does not match the payload schema.
+  defp batch_result(batch, definition, request, opts)
+       when is_map(batch) and not is_struct(batch) do
     events = field(batch, :events, [])
     cursor = field(batch, :cursor)
     truncated = field(batch, :truncated, false)
     more = field(batch, :has_more, false)
     next_poll = field(batch, :next_poll_ms) || opts[:event_poll_ms]
 
-    with true <- is_list(events) and length(events) <= request.max_events,
+    with :ok <- check(is_list(events), :events_invalid),
+         :ok <- check(length(events) <= request.max_events, :too_many_events),
          # "Start from now" returns a position and no events.
-         true <- events == [] or not is_nil(request.cursor),
-         true <- valid_cursor?(cursor),
-         true <- is_boolean(truncated) and is_boolean(more),
-         true <- is_integer(next_poll) and next_poll >= 0,
+         :ok <- check(events == [] or not is_nil(request.cursor), :events_without_cursor),
+         :ok <- check(valid_cursor?(cursor), :batch_cursor_invalid),
+         :ok <- check(is_boolean(truncated), :truncated_invalid),
+         :ok <- check(is_boolean(more), :has_more_invalid),
+         :ok <- check(is_integer(next_poll) and next_poll >= 0, :next_poll_ms_invalid),
          {:ok, events} <- occurrences(events, definition, opts) do
       {:ok,
        %{
@@ -155,47 +176,65 @@ defmodule AttestoMCP.Server.Events do
          "hasMore" => more,
          "nextPollMs" => next_poll
        }}
-    else
-      _ -> invalid_batch()
     end
   end
 
-  defp batch_result(_batch, _definition, _request, _opts), do: invalid_batch()
+  defp batch_result(_batch, _definition, _request, _opts),
+    do: {:error, %{reason: :batch_invalid}}
+
+  defp check(true, _reason), do: :ok
+  defp check(false, reason), do: {:error, %{reason: reason}}
 
   defp occurrences(events, definition, opts) do
     Enum.reduce_while(events, {:ok, []}, fn event, {:ok, acc} ->
       case occurrence(event, definition, opts) do
         {:ok, event} -> {:cont, {:ok, [event | acc]}}
-        :error -> {:halt, :error}
+        {:error, failure} -> {:halt, {:error, name_event(failure, event)}}
       end
     end)
     |> case do
       {:ok, events} -> {:ok, Enum.reverse(events)}
-      :error -> :error
+      error -> error
     end
   end
+
+  defp name_event(failure, event) when is_map(event) and not is_struct(event),
+    do: Map.put(failure, :event_id, field(event, :event_id))
+
+  defp name_event(failure, _event), do: failure
 
   defp occurrence(event, definition, opts) when is_map(event) and not is_struct(event) do
     id = field(event, :event_id) || generated_id()
     cursor = field(event, :cursor)
     meta = field(event, :_meta)
 
-    with true <- is_binary(id) and byte_size(id) in 1..@max_event_id_bytes and String.valid?(id),
+    with :ok <- check(valid_event_id?(id), :event_id_invalid),
          {:ok, timestamp} <- timestamp(field(event, :timestamp)),
-         true <- is_nil(cursor) or valid_cursor?(cursor),
-         true <- is_nil(meta) or is_map(meta),
-         {:ok, data} when is_map(data) <- Output.canonicalize(field(event, :data, %{}), opts),
-         :ok <- Schema.validate(data, definition.payload_schema, opts) do
+         :ok <- check(is_nil(cursor) or valid_cursor?(cursor), :event_cursor_invalid),
+         :ok <- check(is_nil(meta) or is_map(meta), :event_meta_invalid),
+         {:ok, data} <- event_data(field(event, :data, %{}), definition, opts) do
       {:ok,
        %{"eventId" => id, "name" => definition.name, "timestamp" => timestamp, "data" => data}
        |> put_present("cursor", cursor)
        |> put_present("_meta", meta)}
-    else
-      _ -> :error
     end
   end
 
-  defp occurrence(_event, _definition, _opts), do: :error
+  defp occurrence(_event, _definition, _opts), do: {:error, %{reason: :event_invalid}}
+
+  defp valid_event_id?(id),
+    do: is_binary(id) and byte_size(id) in 1..@max_event_id_bytes and String.valid?(id)
+
+  defp event_data(data, definition, opts) do
+    with {:ok, data} when is_map(data) <- Output.canonicalize(data, opts) do
+      case Schema.validate_with_error_message(data, definition.payload_schema, opts) do
+        :ok -> {:ok, data}
+        {:error, detail} -> {:error, %{reason: :payload_schema_mismatch, detail: detail}}
+      end
+    else
+      _ -> {:error, %{reason: :event_data_invalid}}
+    end
+  end
 
   defp timestamp(nil), do: {:ok, DateTime.to_iso8601(DateTime.utc_now())}
   defp timestamp(%DateTime{} = value), do: {:ok, DateTime.to_iso8601(value)}
@@ -203,11 +242,11 @@ defmodule AttestoMCP.Server.Events do
   defp timestamp(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, _datetime, _offset} -> {:ok, value}
-      _ -> :error
+      _ -> {:error, %{reason: :event_timestamp_invalid}}
     end
   end
 
-  defp timestamp(_value), do: :error
+  defp timestamp(_value), do: {:error, %{reason: :event_timestamp_invalid}}
 
   defp generated_id, do: 16 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
 
@@ -221,7 +260,6 @@ defmodule AttestoMCP.Server.Events do
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
   defp invalid(reason), do: {:error, Error.invalid_params(%{"reason" => reason})}
-  defp invalid_batch, do: {:error, Error.internal(%{"reason" => "invalid_event_result"})}
 
   # -- Push delivery --------------------------------------------------------
 

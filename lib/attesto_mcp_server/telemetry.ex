@@ -87,6 +87,14 @@ defmodule AttestoMCP.Server.Telemetry do
   contains only the bounded operation atom in `:source` and a neutral
   `:unavailable` outcome.
 
+  The `[:attesto_mcp_server, :event, :invalid_result]` event reports an MCP Events
+  handler result that the server refused, which the client sees as an internal
+  error. Metadata has the event type as `:primitive_identity`, the `:method`, and
+  a `:reason`. When one event caused it, `:event_id` is the ID the handler gave
+  it, cut to 256 characters, or `nil` when it gave none or one that is not a
+  string. For `:payload_schema_mismatch`, `:detail` lists the failing
+  fields and schema keywords, without values, for example `/id: type`.
+
   When `:exception_reporter` is configured as `{module, function, extra_args}`,
   `invoke_reporter/2` invokes `apply(module, function, [report | extra_args])`:
   the per-call `report` map first, then the configured `extra_args`.
@@ -144,6 +152,38 @@ defmodule AttestoMCP.Server.Telemetry do
   def execute(event, measurements \\ %{}, metadata \\ %{}) do
     :telemetry.execute(@prefix ++ List.wrap(event), measurements, safe_metadata(metadata))
   end
+
+  @doc false
+  # `:event_id` and `:detail` are added here and not to the allowed metadata,
+  # whose keys hosts cannot use in their own `:telemetry_metadata`.
+  def invalid_event_result(name, context, failure) do
+    metadata =
+      safe_metadata(%{
+        method: protocol_method(Map.get(context, :method)),
+        transport: Map.get(context, :transport, :core),
+        correlation_id: correlation(Map.get(context, :request_id)),
+        primitive_type: :event,
+        primitive_identity: name,
+        reason: failure.reason,
+        telemetry_metadata: Map.get(context, :telemetry_metadata)
+      })
+
+    extra =
+      failure
+      |> Map.take([:event_id, :detail])
+      |> Map.new(fn {key, value} -> {key, bounded_text(value)} end)
+
+    :telemetry.execute(
+      @prefix ++ [:event, :invalid_result],
+      %{count: 1},
+      Map.merge(metadata, extra)
+    )
+  end
+
+  defp bounded_text(value) when is_binary(value),
+    do: if(String.valid?(value), do: safe(value), else: nil)
+
+  defp bounded_text(_value), do: nil
 
   @doc "Emits start/stop (or exception) events around a callback."
   @spec span(atom() | [atom()], map(), (-> {term(), map()}), keyword()) :: term()
