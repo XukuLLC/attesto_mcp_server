@@ -501,8 +501,7 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
       ids = for _ <- 1..2, do: delivery().json["eventId"]
       assert Enum.sort(ids) == ["evt_a", "evt_b"]
 
-      Process.sleep(200)
-      requests = for {:handler, request, _context} <- flush(), do: request
+      requests = handler_requests_to("2")
       assert %{mode: :webhook, cursor: "0", max_age_ms: 60_000, opening: true} = hd(requests)
       refute Enum.any?(tl(requests), & &1.opening)
       assert %{cursor: "0", max_age_ms: age} = Enum.at(requests, 1)
@@ -527,6 +526,16 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
       set(context.log, %{trim: 100})
       assert %{json: %{"type" => "gap"}} = gap = delivery()
       assert "msg_gap_" <> _ = gap.headers["webhook-id"]
+    end
+  end
+
+  # The handler's requests up to the first one from `cursor`.
+  defp handler_requests_to(cursor) do
+    receive do
+      {:handler, %{cursor: ^cursor} = request, _context} -> [request]
+      {:handler, request, _context} -> [request | handler_requests_to(cursor)]
+    after
+      8_000 -> flunk("the handler was never asked for events after #{cursor}")
     end
   end
 
@@ -974,11 +983,11 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
 
     test "expiry stops deliveries without an envelope", context do
       receiver = receiver()
-      server = server(context, receiver, min_ttl_ms: 300)
-      subscribe!(server, receiver, secret(), %{"ttlMs" => 300})
+      server = server(context, receiver, min_ttl_ms: 2_000)
+      subscribe!(server, receiver, secret(), %{"ttlMs" => 2_000})
       append(context.log, ["a"])
       assert %{"eventId" => "evt_a"} = delivery().json
-      Process.sleep(350)
+      Process.sleep(2_100)
       append(context.log, ["b"])
       no_delivery(300)
 
@@ -1344,10 +1353,11 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
           [{_, worker, _, _}] =
             DynamicSupervisor.which_children(:sys.get_state(dispatcher).workers)
 
+          monitor = Process.monitor(worker)
           send(worker, {:overdue, :not_a_reference})
           :sys.replace_state(worker, &Map.delete(&1, :store_retry_at))
           send(worker, :refreshed)
-          Process.sleep(100)
+          assert_receive {:DOWN, ^monitor, :process, _pid, _reason}, 8_000
         end)
 
       assert log =~ "sub_"

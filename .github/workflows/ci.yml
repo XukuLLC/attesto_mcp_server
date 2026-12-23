@@ -113,7 +113,7 @@ jobs:
       - name: validate lowercase immutable coordinated refs
         env:
           ATTESTO_REF: 0210a5c66138644313a031ba04f5d5f7239d46dd
-          ATTESTO_PHOENIX_REF: 3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b
+          ATTESTO_PHOENIX_REF: af56f5241fb010087dd90519329fe5e6e6c8585d
           ATTESTO_MCP_REF: bff3b695fc55e8a064fccb01e23e70fb69bbbe00
         run: |
           for ref in "$ATTESTO_REF" "$ATTESTO_PHOENIX_REF" "$ATTESTO_MCP_REF"; do
@@ -131,7 +131,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_phoenix
-          ref: 3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b
+          ref: af56f5241fb010087dd90519329fe5e6e6c8585d
           path: coordinated/attesto_phoenix
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,7 +143,7 @@ jobs:
       - name: verify coordinated checkout commits
         env:
           ATTESTO_REF: 0210a5c66138644313a031ba04f5d5f7239d46dd
-          ATTESTO_PHOENIX_REF: 3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b
+          ATTESTO_PHOENIX_REF: af56f5241fb010087dd90519329fe5e6e6c8585d
           ATTESTO_MCP_REF: bff3b695fc55e8a064fccb01e23e70fb69bbbe00
         run: |
           test "$(git -C coordinated/attesto rev-parse HEAD)" = "$ATTESTO_REF"
@@ -166,7 +166,7 @@ jobs:
           ATTESTO_SOURCE_PATH: ${{ github.workspace }}/coordinated/attesto
           ATTESTO_PHOENIX_SOURCE_PATH: ${{ github.workspace }}/coordinated/attesto_phoenix
           ATTESTO_REF: 0210a5c66138644313a031ba04f5d5f7239d46dd
-          ATTESTO_PHOENIX_REF: 3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b
+          ATTESTO_PHOENIX_REF: af56f5241fb010087dd90519329fe5e6e6c8585d
           ATTESTO_MCP_REF: bff3b695fc55e8a064fccb01e23e70fb69bbbe00
         run: scripts/check_installer_coordinated.sh
 
@@ -471,7 +471,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: XukuLLC/attesto_phoenix
-          ref: 3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b
+          ref: af56f5241fb010087dd90519329fe5e6e6c8585d
           path: coordinated/attesto_phoenix
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -487,7 +487,7 @@ jobs:
           test "$(git -C coordinated/attesto_client rev-parse HEAD)" = \
             "9eedce4d11437b05dfc92ef9e2af68d2e44209aa"
           test "$(git -C coordinated/attesto_phoenix rev-parse HEAD)" = \
-            "3c27fee170bdb187ffeb1f8fb68ebbb69529ed1b"
+            "af56f5241fb010087dd90519329fe5e6e6c8585d"
           test "$(git -C coordinated/attesto_mcp rev-parse HEAD)" = \
             "bff3b695fc55e8a064fccb01e23e70fb69bbbe00"
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1

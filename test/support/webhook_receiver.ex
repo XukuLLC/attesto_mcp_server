@@ -80,9 +80,12 @@ defmodule AttestoMCP.Server.WebhookReceiver do
   defp serve(transport, owner, respond) do
     with {:ok, socket} <- :ssl.handshake(transport, 5_000),
          {:ok, request} <- read(socket, "") do
+      # Settled first, so a test that changes the answer once it has seen a
+      # request cannot change the answer to that request.
+      answer = respond.(request)
       send(owner, {:webhook, request})
 
-      case respond.(request) do
+      case answer do
         :hang ->
           Process.sleep(:infinity)
 
