@@ -11,7 +11,7 @@ resolved for your build.
 | attesto | `>= 2.40.0 and < 3.0.0` | MIT | direct; attesto_mcp |
 | attesto_mcp | `>= 2.16.0 and < 3.0.0` | MIT | direct |
 | jose | `>= 1.11.13 and < 2.0.0` | MIT | direct |
-| plug | `>= 1.20.6 and < 2.0.0` | Apache-2.0 | direct |
+| plug | `>= 1.21.0 and < 2.0.0` | Apache-2.0 | direct |
 | jason | `>= 1.4.1 and < 2.0.0` | Apache-2.0 | direct |
 | jsv | `~> 0.28.0` | Apache-2.0 | direct |
 | idna | `~> 8.0` | MIT | direct; jsv |

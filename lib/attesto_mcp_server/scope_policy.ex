@@ -5,9 +5,16 @@ defmodule AttestoMCP.Server.ScopePolicy do
     "tools/list",
     "resources/list",
     "resources/templates/list",
-    "skills/list"
+    "skills/list",
+    "events/list"
   ]
-  @selected_definition_methods ["tools/call", "resources/read", "skills/get"]
+  @selected_definition_methods [
+    "tools/call",
+    "resources/read",
+    "skills/get",
+    "events/poll",
+    "events/stream"
+  ]
   @definition_modes [:visible_definitions, :selected_definition]
 
   @doc false

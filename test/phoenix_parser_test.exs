@@ -31,7 +31,8 @@ defmodule AttestoMCP.Server.PhoenixParserTest do
       mcp_path: "/mcp",
       parsers: [:urlencoded, :multipart, :json],
       json_decoder: Jason,
-      length: 16
+      length: 16,
+      file_length: 16
 
     plug(ForwardRouter)
   end

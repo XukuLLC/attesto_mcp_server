@@ -1250,8 +1250,11 @@ The map accepts only the request methods implemented by this release:
 `server/discover`, `initialize`, `ping`, `logging/setLevel`, `tools/list`,
 `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`,
 `resources/subscribe`, `resources/unsubscribe`, `prompts/list`, `prompts/get`,
-`completion/complete`, and `subscriptions/listen`. Notification names, task
-methods, atom keys, and arbitrary extension methods are rejected. Each method
+`completion/complete`, `subscriptions/listen`, `skills/list`, `skills/get`,
+`events/list`, `events/poll`, and `events/stream`. Notification names, task
+methods, and atom keys are rejected. So are
+[extension methods](#extension-methods), whose scopes come from their
+registration. Each method
 has at most 128 unique scopes, each scope is at most 256 bytes, and per-method
 and aggregate byte limits are enforced during initialization.
 
@@ -2281,6 +2284,133 @@ The lower-level `{:skill, uri, definition}` primitive can publish a dynamic
 entry with `resources: "dynamic"`; the host must register every readable
 resource separately. Static, integrity-bound packages are preferred because
 some clients decline dynamic skills.
+
+### Serving MCP Events
+
+[MCP Events](https://github.com/modelcontextprotocol/ext-events) lets a client
+learn about changes in your application, such as a new incident, by polling or
+over an open stream. The extension is in beta and may still change. The server
+implements poll and push delivery for `2026-07-28`; webhook delivery is not
+supported, and `events/subscribe` returns `-32026` (`Unsupported`).
+
+Register an event type to turn the extension on:
+
+```elixir
+:ok = API.register_event(server, "incident.created", %{
+  description: "A new incident was opened",
+  input_schema: %{
+    "type" => "object",
+    "properties" => %{"service" => %{"type" => "string"}}
+  },
+  payload_schema: %{
+    "type" => "object",
+    "properties" => %{"id" => %{"type" => "string"}},
+    "required" => ["id"]
+  },
+  required_scopes: ["incidents:read"],
+  handler: &MyApp.Incidents.events/2
+})
+```
+
+One handler serves both modes. It returns the events after a cursor:
+
+```elixir
+def events(%{arguments: arguments} = request, context) do
+  if MyApp.Policy.can_watch?(context.principal, arguments["service"]),
+    do: {:ok, batch(request)},
+    else: {:error, :forbidden}
+end
+
+defp batch(%{cursor: nil}), do: %{events: [], cursor: latest_position()}
+
+defp batch(%{arguments: arguments, cursor: cursor, max_events: limit}) do
+  {rows, more?} = incidents_after(cursor, arguments["service"], limit)
+
+  %{
+    events: Enum.map(rows, &%{
+      event_id: &1.id,
+      timestamp: &1.inserted_at,
+      cursor: position(&1),
+      data: %{id: &1.id}
+    }),
+    cursor: next_position(rows, cursor),
+    has_more: more?
+  }
+end
+```
+
+- The server keeps no event history. The source must be able to read events
+  after a cursor, for example from a table with an increasing key. Every result
+  needs a cursor.
+- A `nil` cursor means "start from now". Return the current position and no
+  events. Check access first: this is how most subscriptions start.
+- The request also has `:max_age_ms` (or `nil`) and `:mode`. When
+  `:max_age_ms` or your own retention skips events, return `truncated: true`.
+- Use the source's stable ID as `:event_id`. Delivery is at least once, and
+  clients deduplicate on it. Give each event its own `:cursor` when you can, so
+  a client that disconnects in the middle of a batch repeats fewer events.
+- A run returns at most 100 events.
+
+**Push.** For an open `events/stream` the server runs the handler every
+`:next_poll_ms` from its last result, or every `event_poll_ms` (default
+`5_000`). To deliver sooner, call `API.notify_event(server, "incident.created")`
+after the change commits. The call wakes streams on the current node only. In a
+cluster, call it on each node, for example from a Phoenix PubSub subscriber, or
+let the interval pick the change up.
+
+Streams send a heartbeat after `event_heartbeat_ms` (default `30_000`) without
+other traffic. A client can ask for an interval between 5 and 60 seconds. A
+handler run must finish within the heartbeat interval, and may get only half of
+it; a slower run is stopped, reported to the client and tried again.
+`subscription_timeout` limits how long one stream stays open, and the client
+then reconnects from its cursor.
+
+**Authorization.** `events/*` methods require `resources_read` over HTTP unless
+`scope_map` or `scope_policy` says otherwise, plus the event type's own scopes
+and `:authorize`. An event type the caller cannot use is missing from
+`events/list` and otherwise looks unregistered. Every run on a stream checks
+the access token, the scopes, `:authorize` and the handler's own check again. If
+access is lost, the subscription ends with `Forbidden`. If the token expires or
+is revoked, the stream closes and the client reconnects with a new token.
+
+Open streams do not count toward `max_concurrency`, but each handler run does.
+Opening a stream uses the `:subscriptions` rate limit and polling uses
+`:calls`. There is no limit on how many streams a caller can hold open, so set
+the `:subscriptions` limit and `event_poll_ms` with the cost of your handler in
+mind.
+
+`notifications/events/list_changed` is not sent.
+
+### Extension methods
+
+`API.register_method/3` adds a request method that MCP does not define, for an
+extension your application publishes:
+
+```elixir
+:ok = API.register_method(server, "com.example/reports/export", %{
+  extension: "com.example/reports",
+  required_scopes: ["reports:read"],
+  params_schema: %{
+    "type" => "object",
+    "properties" => %{"id" => %{"type" => "string"}},
+    "required" => ["id"]
+  },
+  handler: fn %{"id" => id}, context ->
+    MyApp.Reports.export(context.principal, id)
+  end
+})
+```
+
+The handler receives the params without `_meta` and returns `{:ok, map}` or
+`{:error, reason}`, with the same error handling as other primitives. The method
+works on every enabled protocol revision, and the server advertises the
+extension under `capabilities.extensions`.
+
+`required_scopes` cannot be empty. A caller without them gets a 403
+`insufficient_scope` challenge over HTTP, so clients can step up. Method names
+need a `/` and cannot start with a segment MCP uses, such as `tools/` or
+`events/`. Extension methods cannot stream or ask the client for input. Prefer a
+tool when any MCP client should be able to call the operation.
 
 ### Cache hints
 

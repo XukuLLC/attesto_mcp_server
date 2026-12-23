@@ -38,7 +38,7 @@ defmodule AttestoMCP.Server.MixProject do
       # Security floor only: this package makes no JOSE calls of its own, but
       # every AttestoMCP release it admits verifies tokens through JOSE.
       {:jose, ">= 1.11.13 and < 2.0.0"},
-      {:plug, ">= 1.20.6 and < 2.0.0"},
+      {:plug, ">= 1.21.0 and < 2.0.0"},
       {:jason, ">= 1.4.1 and < 2.0.0"},
       {:jsv, "~> 0.28.0"},
       # EEF-CVE-2026-117678: require idna's fix for overlong Punycode labels.

@@ -1,5 +1,23 @@
 # Migration runbook
 
+## 3.20 Plug 1.21 and opt-in extensions
+
+Version 3.20 requires `plug >= 1.21.0 and < 2.0.0`. Plug 1.21.0 lowers defaults
+that affect the rest of your application:
+
+- `Plug.Parsers` accepts JSON bodies up to 1 MB (was 8 MB).
+- For multipart bodies, `:length` now limits only the parts kept in memory and
+  defaults to 1 MB (was 8 MB). Uploaded files have their own `:file_length`,
+  8 MB by default. If you set only `:length`, Plug uses it for both and logs a
+  warning.
+
+Set `:length` and `:file_length` in your endpoint if you accept larger
+requests. MCP requests are not affected; they use `max_body_bytes`.
+
+MCP Events and extension methods are off until you register an event type or a
+method. No storage migration is required. During a rolling deploy, a client may
+reach a node that does not offer them yet and get `-32601`.
+
 ## 3.19 dependency floors and authorization behavior
 
 Version 3.19 requires `attesto >= 2.40.0 and < 3.0.0` and

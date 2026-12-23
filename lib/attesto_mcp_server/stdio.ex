@@ -2,7 +2,7 @@ defmodule AttestoMCP.Server.Stdio do
   @moduledoc "Line-delimited stdio adapter over the shared protocol core."
 
   alias AttestoMCP.Server
-  alias AttestoMCP.Server.{Error, JSONRPC, Protocol, Schema, Telemetry}
+  alias AttestoMCP.Server.{Error, Events, JSONRPC, Protocol, Schema, Telemetry}
 
   @legacy "2025-11-25"
   @legacy_versions [@legacy, "2025-06-18"]
@@ -427,7 +427,7 @@ defmodule AttestoMCP.Server.Stdio do
         "completion/complete" ->
           :completion
 
-        "subscriptions/listen" ->
+        method when method in ["subscriptions/listen", "events/stream"] ->
           :subscriptions
 
         _ ->
@@ -449,7 +449,7 @@ defmodule AttestoMCP.Server.Stdio do
     # dispatch, as on HTTP. The writer keeps the same deadline with the pending
     # entry and refuses the listen's notifications that reach it later.
     deadline =
-      if request.method == "subscriptions/listen",
+      if request.method in ["subscriptions/listen", "events/stream"],
         do:
           System.monotonic_time(:millisecond) +
             (Keyword.get(opts, :subscription_timeout) || 300_000)
@@ -458,18 +458,35 @@ defmodule AttestoMCP.Server.Stdio do
       spawn_monitor(fn ->
         on_event = fn event -> send(parent, {:stdio_event, work_ref, event}) end
 
+        dispatch_opts = [
+          transport: :stdio,
+          version: dispatch_version_for(request, context),
+          owner: self(),
+          timeout: Keyword.get(opts, :request_timeout) || 30_000,
+          max_response_bytes: frame_bytes
+        ]
+
         result =
-          AttestoMCP.Server.dispatch(server, request, context,
-            transport: :stdio,
-            version: dispatch_version_for(request, context),
-            owner: self(),
-            on_event: on_event,
-            request_ref: work_ref,
-            timeout: Keyword.get(opts, :request_timeout) || 30_000,
-            max_response_bytes: frame_bytes
+          AttestoMCP.Server.dispatch(
+            server,
+            request,
+            context,
+            dispatch_opts ++ [on_event: on_event, request_ref: work_ref, event_stream: :open]
           )
 
         case result do
+          {_id, %{"result" => _} = opened} when request.method == "events/stream" ->
+            event_stream(
+              server,
+              request,
+              context,
+              opened,
+              dispatch_opts,
+              parent,
+              work_ref,
+              deadline
+            )
+
           {response_id, response} when request.method == "subscriptions/listen" ->
             case get_in(response, ["result", "_meta", "io.modelcontextprotocol/subscriptionId"]) do
               subscription_id when is_binary(subscription_id) or is_integer(subscription_id) ->
@@ -495,6 +512,40 @@ defmodule AttestoMCP.Server.Stdio do
     Map.put(pending, key, %{id: id, pid: pid, monitor: monitor, ref: work_ref, deadline: deadline})
   end
 
+  defp event_stream(server, request, context, opened, dispatch_opts, parent, work_ref, deadline) do
+    options = AttestoMCP.Server.options(server)
+
+    # The writer refuses only what reaches it after the deadline, which the
+    # stream itself then sees and ends on. No reply means the writer is gone.
+    emit = fn message, acc ->
+      send(parent, {:stdio_subscription_event, work_ref, request.id, message})
+
+      receive do
+        {:stdio_subscription_ack, _id, _written_or_refused} -> {:ok, acc}
+      after
+        max(AttestoMCP.Server.DeadlineLoop.remaining_ms(deadline), 0) + 1_000 -> {:closed, acc}
+      end
+    end
+
+    Events.stream(
+      server,
+      request,
+      opened,
+      [deadline: deadline, event_heartbeat_ms: options[:event_heartbeat_ms]],
+      nil,
+      emit,
+      Events.repoll(server, request, context, dispatch_opts)
+    )
+    |> case do
+      {:final, response, _acc} ->
+        send(parent, {:stdio_result, work_ref, {request.id, response}})
+
+      # A cancelled request gets no response; this clears the pending entry.
+      {_ended, _acc} ->
+        send(parent, {:stdio_result, work_ref, :notification})
+    end
+  end
+
   defp cancel_request(server, context, pending, params) do
     request_id = params["requestId"] || params["request_id"]
 
@@ -502,6 +553,7 @@ defmodule AttestoMCP.Server.Stdio do
       %{pid: owner} when is_pid(owner) ->
         AttestoMCP.Server.cancel_request(server, context_principal(context), request_id, owner)
         AttestoMCP.Server.cancel_subscription(server, request_id, owner)
+        send(owner, {:mcp_event_stream_cancel, request_id})
 
       _ ->
         :ok

@@ -110,6 +110,8 @@ defmodule AttestoMCP.Server.API do
           | {:legacy_keepalive_ms, non_neg_integer()}
           | {:stream_queue_size, pos_integer()}
           | {:subscription_queue_size, pos_integer()}
+          | {:event_poll_ms, pos_integer()}
+          | {:event_heartbeat_ms, pos_integer()}
           | {:rate_limits, map()}
           | {:rate_limit_ipv6_prefix, 1..128}
           | {:cursor_secret, binary()}
@@ -338,6 +340,95 @@ defmodule AttestoMCP.Server.API do
   @doc "Builds startup registrations for an MCP Skill, raising on invalid input."
   @spec skill_registrations!(String.t(), definition()) :: [registration()]
   defdelegate skill_registrations!(uri, package), to: AttestoMCP.Server
+
+  @doc """
+  Registers an event type for the MCP Events extension (`2026-07-28` only).
+
+  The first registered event type makes the server advertise
+  `io.modelcontextprotocol/events` and answer `events/list`, `events/poll` and
+  `events/stream`. The extension is in beta.
+
+      API.register_event(server, "incident.created", %{
+        description: "A new incident was opened",
+        input_schema: %{
+          "type" => "object",
+          "properties" => %{"service" => %{"type" => "string"}}
+        },
+        payload_schema: %{
+          "type" => "object",
+          "properties" => %{"id" => %{"type" => "string"}},
+          "required" => ["id"]
+        },
+        required_scopes: ["incidents:read"],
+        handler: &MyApp.Incidents.events/2
+      })
+
+  `:delivery` is `[:poll, :push]` by default and may name either one alone.
+
+  The handler receives the request and the handler context. The request has
+  `:arguments`, `:cursor`, `:max_age_ms`, `:max_events` and `:mode` (`:poll` or
+  `:push`). It returns `{:ok, batch}`:
+
+    * `:events` - up to `:max_events` events after `:cursor`, oldest first. Each
+      has `:event_id`, `:timestamp` (a `DateTime` or an ISO 8601 string) and
+      `:data`, and may have its own `:cursor` and `:_meta`. Use the source
+      system's stable ID as `:event_id`, since clients deduplicate on it.
+    * `:cursor` - the position after those events. Required.
+    * `:has_more` - `true` when more events are ready now.
+    * `:truncated` - `true` when events after the given cursor were skipped.
+    * `:next_poll_ms` - when to ask again; `:event_poll_ms` by default.
+
+  A `nil` request cursor means "start from now": return the current cursor and
+  no events.
+
+  Both delivery modes use the same handler. For a push stream the server runs
+  it every `:next_poll_ms`, and at once after `notify_event/2`. Each run checks
+  the access token, scopes and `:authorize` again. Check access to the given
+  arguments in the handler and return `{:error, :forbidden}` to refuse; on an
+  open stream this ends the subscription.
+  """
+  @spec register_event(server(), String.t(), definition()) :: :ok | {:error, term()}
+  defdelegate register_event(server, name, definition), to: AttestoMCP.Server
+
+  @doc """
+  Tells open push streams on this node that an event type has new events.
+
+  This only makes the streams run their handler sooner. Streams on other nodes
+  pick the events up at their next interval, or sooner if the application calls
+  this function there too.
+  """
+  @spec notify_event(server(), String.t()) :: :ok | {:error, term()}
+  defdelegate notify_event(server, name), to: AttestoMCP.Server
+
+  @doc """
+  Registers a JSON-RPC request method defined by an MCP extension.
+
+      API.register_method(server, "com.example/reports/export", %{
+        extension: "com.example/reports",
+        required_scopes: ["reports:read"],
+        params_schema: %{
+          "type" => "object",
+          "properties" => %{"id" => %{"type" => "string"}},
+          "required" => ["id"]
+        },
+        handler: &MyApp.Reports.export/2
+      })
+
+  `:extension`, `:required_scopes` and `:handler` are required, and the scope
+  list cannot be empty. The server advertises the extension with empty settings;
+  configure them under `capabilities: %{"extensions" => ...}`.
+
+  The method name needs at least one `/`, and its first segment cannot be one
+  that MCP defines, such as `tools` or `events`. A caller without the scopes gets
+  an insufficient-scope error, over HTTP a 403 challenge. `:authorize` can hide
+  the method from a caller.
+
+  The handler receives the params without `_meta`, and the handler context. It
+  returns `{:ok, map}` or `{:error, reason}`. The method is available on every
+  enabled protocol revision.
+  """
+  @spec register_method(server(), String.t(), definition()) :: :ok | {:error, term()}
+  defdelegate register_method(server, method, definition), to: AttestoMCP.Server
 
   @doc "Registers one primitive of a supported type."
   @spec register(server(), atom(), String.t(), definition()) :: :ok | {:error, term()}

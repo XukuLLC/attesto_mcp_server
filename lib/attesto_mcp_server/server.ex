@@ -15,6 +15,7 @@ defmodule AttestoMCP.Server do
     Cursor,
     Elicitation,
     Error,
+    Events,
     Handlers,
     HostCallback,
     Implementation,
@@ -76,7 +77,16 @@ defmodule AttestoMCP.Server do
   # Hosts forward them as outbound header values, so control characters
   # (CR and LF in particular) and non-ASCII bytes are refused.
   @trace_header_value_pattern ~r/\A[\t\x20-\x7E]*\z/
-  @primitive_types [:tool, :resource, :template, :prompt, :completion, :skill]
+  @primitive_types [
+    :tool,
+    :resource,
+    :template,
+    :prompt,
+    :completion,
+    :skill,
+    :event,
+    :method
+  ]
   @cache_hint_fields ["ttlMs", "cacheScope"]
   @session_pg_scope AttestoMCP.Server.SessionCluster
   defstruct [
@@ -164,6 +174,19 @@ defmodule AttestoMCP.Server do
   @spec register_completion(pid() | atom(), String.t(), definition()) :: :ok | {:error, term()}
   def register_completion(server, name, definition),
     do: register(server, :completion, name, definition)
+
+  @doc "Registers an event type. See `AttestoMCP.Server.API.register_event/3`."
+  @spec register_event(pid() | atom(), String.t(), definition()) :: :ok | {:error, term()}
+  def register_event(server, name, definition), do: register(server, :event, name, definition)
+
+  @doc "Wakes this node's open streams for an event type."
+  @spec notify_event(pid() | atom(), String.t()) :: :ok | {:error, term()}
+  def notify_event(server, name), do: Events.notify(server, name)
+
+  @doc "Registers an extension method. See `AttestoMCP.Server.API.register_method/3`."
+  @spec register_method(pid() | atom(), String.t(), definition()) :: :ok | {:error, term()}
+  def register_method(server, method, definition),
+    do: register(server, :method, method, definition)
 
   @doc """
   Atomically registers an MCP App tool and its HTML resource.
@@ -253,6 +276,28 @@ defmodule AttestoMCP.Server do
         else: []
 
     authorize_selected_tool(GenServer.call(server, :registry), name, context, opts)
+  end
+
+  @doc false
+  @spec event_definition(pid() | atom(), String.t(), context(), function() | nil) ::
+          {:ok, Registry.definition()} | :error
+  def event_definition(server, name, context, definition_authorizer \\ nil) do
+    with true <- is_binary(name),
+         {:ok, event} <- Registry.fetch(GenServer.call(server, :registry), :event, name),
+         true <- definition_visible?(event, context, definition_authorizer: definition_authorizer) do
+      {:ok, event}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc false
+  @spec extension_method_scopes(pid() | atom(), String.t()) :: [String.t()]
+  def extension_method_scopes(server, method) do
+    case Registry.fetch(GenServer.call(server, :registry), :method, method) do
+      {:ok, definition} -> definition.required_scopes
+      :error -> []
+    end
   end
 
   @doc false
@@ -5347,11 +5392,157 @@ defmodule AttestoMCP.Server do
   defp dispatch_revision(@legacy, "tasks/result", params, context, runtime, _opts),
     do: task_get(params, context, runtime, @legacy)
 
-  defp dispatch_revision(@legacy, method, _params, _context, _runtime, _opts),
-    do: {:error, Error.method_not_found(method, 200)}
+  defp dispatch_revision(@modern, "events/" <> _ = method, params, context, runtime, opts) do
+    if runtime.extension_support.events?,
+      do: dispatch_event(method, params, context, runtime, opts),
+      else: {:error, Error.method_not_found(method)}
+  end
 
-  defp dispatch_revision(@modern, method, _params, _context, _runtime, _opts),
+  defp dispatch_revision(era, method, params, context, runtime, _opts) do
+    not_found = Error.method_not_found(method, if(era == @modern, do: 404, else: 200))
+
+    case Registry.fetch(runtime.registry, :method, method) do
+      {:ok, definition} -> call_method(definition, params, context, runtime, era, not_found)
+      :error -> {:error, not_found}
+    end
+  end
+
+  defp dispatch_event("events/list", params, context, runtime, opts) do
+    list_result(
+      runtime.registry,
+      :event,
+      params,
+      context,
+      @modern,
+      "events",
+      list_options(runtime.opts, opts)
+    )
+  end
+
+  defp dispatch_event("events/poll", params, context, runtime, opts),
+    do: poll_event(params, :poll, context, runtime, opts)
+
+  # A transport that can hold a response stream open passes `:event_stream`,
+  # `:open` for the client's request and `:continue` for each later run. Any
+  # other caller gets one response, which push delivery cannot use.
+  defp dispatch_event("events/stream", params, context, runtime, opts) do
+    if Keyword.get(opts, :event_stream) in [:open, :continue],
+      do: poll_event(params, :push, context, runtime, opts),
+      else: {:error, Error.unsupported("deliveryMode", %{"value" => "push"})}
+  end
+
+  defp dispatch_event("events/subscribe", _params, _context, _runtime, _opts),
+    do: {:error, Error.unsupported("deliveryMode", %{"value" => "webhook"})}
+
+  defp dispatch_event(method, _params, _context, _runtime, _opts),
     do: {:error, Error.method_not_found(method)}
+
+  defp poll_event(params, mode, context, runtime, opts) do
+    event_opts =
+      runtime.opts
+      |> schema_validation_opts()
+      |> Keyword.put(:event_poll_ms, runtime.opts[:event_poll_ms])
+
+    policy_opts = list_options(runtime.opts, opts)
+
+    with {:ok, event} <- selected_event(params["name"], context, runtime, policy_opts, opts),
+         :ok <- reauthorize_event(event, context, opts),
+         {:ok, request} <- Events.validate_request(params, event, mode, event_opts) do
+      case Events.poll(event, request, context, event_opts) do
+        {:error, {:handler, reason}} ->
+          {:error, application_error(reason, %{"reason" => "event_handler_failure"})}
+
+        outcome ->
+          outcome
+      end
+    end
+  end
+
+  # An event type the caller may not use looks unregistered, as tools do. On a
+  # stream that is already open the client knows the type exists, and learns
+  # that its access ended.
+  defp selected_event(name, context, runtime, policy_opts, opts) when is_binary(name) do
+    with {:ok, event} <- Registry.fetch(runtime.registry, :event, name),
+         true <- definition_visible?(event, context, policy_opts) do
+      {:ok, event}
+    else
+      false ->
+        if Keyword.get(opts, :event_stream) == :continue,
+          do: {:error, Error.forbidden()},
+          else: {:error, Error.event_not_found()}
+
+      :error ->
+        {:error, Error.event_not_found()}
+    end
+  end
+
+  defp selected_event(_name, _context, _runtime, _policy_opts, _opts),
+    do: {:error, Error.invalid_params(%{"reason" => "event_name_required"})}
+
+  # The opening request was authenticated moments ago. Later runs verify the
+  # access token again, as subscription deliveries do.
+  defp reauthorize_event(event, context, opts) do
+    authorize = context[:subscription_authorize]
+
+    if Keyword.get(opts, :event_stream) == :continue and is_function(authorize, 1) do
+      owner = %{
+        principal: principal(context),
+        tenant: tenant(context),
+        required_scope_sets: Registry.scope_sets(event)
+      }
+
+      if authorize.(owner) == true, do: :ok, else: {:error, Events.reauthorization_failed()}
+    else
+      :ok
+    end
+  end
+
+  defp call_method(definition, params, context, runtime, era, not_found) do
+    params = Map.delete(params, "_meta")
+    granted = Map.get(context, :scopes, Map.get(context, "scopes", [])) || []
+    hierarchy = Map.get(context, :scope_hierarchy, %{})
+    validation_opts = schema_validation_opts(runtime.opts)
+
+    cond do
+      not ScopePolicy.scopes_grant?(definition.required_scopes, granted, hierarchy) ->
+        {:error, Error.insufficient_scope(definition.required_scopes)}
+
+      not authorize_callback(definition[:authorize], context) ->
+        {:error, not_found}
+
+      Schema.validate(params, definition.params_schema, validation_opts) != :ok ->
+        {:error, Error.invalid_params(%{"reason" => "method_params_invalid"})}
+
+      true ->
+        case Handlers.invoke(
+               definition.handler,
+               params,
+               Handlers.identity_context(context, :method, definition)
+             ) do
+          {:ok, result} ->
+            method_result(result, era, runtime.opts)
+
+          {:error, reason} ->
+            {:error, application_error(reason, %{"reason" => "method_handler_failure"})}
+
+          _ ->
+            {:error, Error.internal(%{"reason" => "invalid_method_result"})}
+        end
+    end
+  end
+
+  defp method_result(result, era, opts) do
+    case canonical_wire_value(result, json_budget_opts(opts)) do
+      {:ok, result} when is_map(result) and era == @modern ->
+        {:ok, Map.put(result, "resultType", "complete")}
+
+      {:ok, result} when is_map(result) ->
+        {:ok, result}
+
+      _ ->
+        {:error, Error.internal(%{"reason" => "invalid_method_result"})}
+    end
+  end
 
   defp lifecycle_initialize_allowed?(opts, context, params) do
     case opts[:initialize_callback] do
@@ -5515,7 +5706,7 @@ defmodule AttestoMCP.Server do
       # One scope applies to every page of a list request and is decided
       # without looking at the cursor; continuations are bound to it.
       hints =
-        if era == @modern do
+        if era == @modern and type != :event do
           cache_hints(list_method(type), opts, context,
             invariant?:
               length(values) <= page_size(opts) and
@@ -5569,6 +5760,7 @@ defmodule AttestoMCP.Server do
 
   # A page that carries a continuation cursor is never fresher than that
   # cursor, which the server stops accepting once its lifetime ends.
+  defp page_cache_hints(nil, _cursor, _opts), do: %{}
   defp page_cache_hints(hints, nil, _opts), do: hints
 
   defp page_cache_hints(hints, _cursor, opts),
@@ -6690,6 +6882,18 @@ defmodule AttestoMCP.Server do
     |> maybe_map_put("_meta", item[:_meta] || item["_meta"])
   end
 
+  defp public_definition(:event, item) do
+    %{
+      "name" => item.name,
+      "description" => item.description,
+      "delivery" => item.delivery,
+      "inputSchema" => item.input_schema,
+      "payloadSchema" => item.payload_schema
+    }
+    |> maybe_map_put("title", item[:title] || item["title"])
+    |> maybe_map_put("_meta", item[:_meta] || item["_meta"])
+  end
+
   defp public_definition(type, item, version),
     do: type |> public_definition(item) |> revision_descriptor(version)
 
@@ -6968,15 +7172,31 @@ defmodule AttestoMCP.Server do
         do: put_extension_default(capabilities, Apps.extension(), %{}),
         else: capabilities
 
-    if era == @modern and extension_support.skills?,
-      do: put_extension_default(capabilities, Skills.extension(), %{}),
-      else: capabilities
+    modern =
+      if era == @modern do
+        [
+          if(extension_support.skills?, do: Skills.extension()),
+          if(extension_support.events?, do: Events.extension())
+        ]
+      else
+        []
+      end
+
+    (Enum.reject(modern, &is_nil/1) ++ extension_support.methods)
+    |> Enum.reduce(capabilities, &put_extension_default(&2, &1, %{}))
   end
 
   defp extension_support(definitions) do
     %{
       apps?: definitions |> Map.fetch!(:tool) |> Map.values() |> Apps.catalog?(),
-      skills?: map_size(Map.fetch!(definitions, :skill)) > 0
+      skills?: map_size(Map.fetch!(definitions, :skill)) > 0,
+      events?: map_size(Map.fetch!(definitions, :event)) > 0,
+      methods:
+        definitions
+        |> Map.fetch!(:method)
+        |> Enum.map(fn {_method, definition} -> definition.extension end)
+        |> Enum.uniq()
+        |> Enum.sort()
     }
   end
 
