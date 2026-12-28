@@ -1,7 +1,7 @@
 defmodule AttestoMCP.Server.MixProject do
   use Mix.Project
 
-  @version "3.21.0"
+  @version "3.21.1"
   @source_url "https://github.com/XukuLLC/attesto_mcp_server"
 
   def project do
@@ -60,7 +60,7 @@ defmodule AttestoMCP.Server.MixProject do
       {:ecto_sql, "~> 3.10", only: :test},
       {:postgrex, ">= 0.23.1 and < 1.0.0", only: :test},
       {:igniter, ">= 0.6.0 and < 0.8.1 or >= 0.8.4 and < 1.0.0", optional: true, runtime: false},
-      {:mint, ">= 1.12.1 and < 2.0.0", optional: true},
+      {:mint, ">= 1.12.2 and < 2.0.0", optional: true},
       {:bandit, ">= 1.16.0 and < 2.0.0", override: true, only: [:dev, :test], runtime: false},
       {:phoenix, "~> 1.7.26 or >= 1.8.19 and < 2.0.0", only: :test, runtime: false},
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},

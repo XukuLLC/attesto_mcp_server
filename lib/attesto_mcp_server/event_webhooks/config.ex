@@ -49,7 +49,7 @@ defmodule AttestoMCP.Server.EventWebhooks.Config do
     end
 
     unless Client.available?() do
-      invalid!(~s(requires the optional :mint dependency. Add {:mint, ">= 1.12.1 and < 2.0.0"}))
+      invalid!(~s(requires the optional :mint dependency. Add {:mint, ">= 1.12.2 and < 2.0.0"}))
     end
 
     store = store!(opts[:store])

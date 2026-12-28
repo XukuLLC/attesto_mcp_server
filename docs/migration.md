@@ -20,7 +20,7 @@ event types work as before. To turn it on:
    mix ecto.migrate
    ```
 
-2. Add `{:mint, ">= 1.12.1 and < 2.0.0"}` and a 32-byte encryption key.
+2. Add `{:mint, ">= 1.12.2 and < 2.0.0"}` and a 32-byte encryption key.
 3. Deploy `:event_webhooks` and add `:webhook` to the `:delivery` of your event
    types. During the deploy a client may reach a node that does not offer it yet
    and get `Unsupported`. Such nodes leave existing subscriptions alone.

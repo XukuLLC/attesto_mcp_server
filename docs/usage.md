@@ -2522,7 +2522,7 @@ on the event types that may use it:
 
 ```elixir
 # mix.exs
-{:mint, ">= 1.12.1 and < 2.0.0"}
+{:mint, ">= 1.12.2 and < 2.0.0"}
 ```
 
 ```elixir

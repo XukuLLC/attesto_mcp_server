@@ -1,5 +1,28 @@
 # Changelog
 
+## [3.21.1] - 2026-12-28
+
+### Security
+
+- The optional Mint dependency for webhook delivery now requires `>= 1.12.2`
+  (was `>= 1.12.1`), and the lock moves to 1.12.2. Mint 1.12.1 and earlier
+  spent CPU on every HTTP/1 body fragment and HTTP/2 response when a server
+  sent an unbounded `content-length` value (EEF-CVE-2026-155482). Webhook
+  endpoints are registered by clients.
+
+### Fixed
+
+- A tool with an `outputSchema` keeps the error result its handler returns.
+  The server validated every result against `outputSchema`, so a tool error
+  (`isError: true`) was replaced with "tool output failed outputSchema" and the
+  tool's own message was lost. Only successful results are validated now (MCP
+  2026-07-28 tools, clarified in the draft specification).
+- On 2026-07-28 requests, `structuredContent` may be any JSON value its
+  `outputSchema` accepts, such as an array. The server accepted only an object,
+  so a tool whose `outputSchema` was not an object schema always failed.
+  Results for 2025 revisions keep wrapping a non-object value in
+  `{"value": ...}`.
+
 ## [3.21.0] - 2026-12-23
 
 ### Added
