@@ -7196,8 +7196,15 @@ defmodule AttestoMCP.Server do
 
   defp validate_prompt_call_arguments(_, _, _), do: {:error, :invalid_arguments}
 
+  # outputSchema constrains the structured result of a successful call. A tool
+  # error result is returned as the tool wrote it, and structuredContent may be
+  # any JSON value the schema accepts (MCP 2026-07-28, tools; draft PR #3687).
+  # Results for 2025 revisions arrive here with a non-object value already
+  # wrapped by legacy_tool_result/1.
+  defp validate_output(%{"isError" => true} = output, _schema, _opts), do: output
+
   defp validate_output(output, schema, opts) do
-    with {:ok, structured_content} when is_map(structured_content) <-
+    with {:ok, structured_content} when not is_nil(structured_content) <-
            Map.fetch(output, "structuredContent"),
          :ok <- Schema.validate(structured_content, schema, schema_validation_opts(opts)) do
       output

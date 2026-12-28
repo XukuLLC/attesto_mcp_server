@@ -172,4 +172,50 @@ defmodule AttestoMCP.Server.TestHelperTest do
       ServerTest.call_tool(server, "tool", %{"value" => self()})
     end
   end
+
+  test "outputSchema constrains successful results only, whatever JSON value they carry", %{
+    server: server
+  } do
+    object_schema = %{
+      "type" => "object",
+      "properties" => %{"id" => %{"type" => "string"}},
+      "required" => ["id"]
+    }
+
+    assert :ok =
+             Server.register_tool(server, "refusing", %{
+               output_schema: object_schema,
+               handler: fn _arguments, _context ->
+                 {:ok, Result.tool(Content.text("item not found"), is_error: true)}
+               end
+             })
+
+    assert %{
+             "result" => %{
+               "isError" => true,
+               "content" => [%{"type" => "text", "text" => "item not found"}]
+             }
+           } = ServerTest.call_tool(server, "refusing", %{})
+
+    assert :ok =
+             Server.register_tool(server, "listing", %{
+               output_schema: %{"type" => "array", "items" => %{"type" => "string"}},
+               handler: fn arguments, _context ->
+                 {:ok,
+                  Result.tool(Content.text("listed"), structured_content: arguments["items"])}
+               end
+             })
+
+    assert %{"result" => %{"structuredContent" => ["a", "b"]} = listed} =
+             ServerTest.call_tool(server, "listing", %{"items" => ["a", "b"]})
+
+    refute listed["isError"]
+
+    assert %{
+             "result" => %{
+               "isError" => true,
+               "content" => [%{"type" => "text", "text" => "tool output failed outputSchema"}]
+             }
+           } = ServerTest.call_tool(server, "listing", %{"items" => [1]})
+  end
 end
