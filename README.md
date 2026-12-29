@@ -457,7 +457,7 @@ Non-Phoenix Plug hosts can add the package directly:
 
 ```elixir
 def deps do
-  [{:attesto_mcp_server, "~> 3.21"}]
+  [{:attesto_mcp_server, "~> 3.22"}]
 end
 ```
 

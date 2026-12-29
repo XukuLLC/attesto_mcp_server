@@ -500,7 +500,7 @@ dependency:
 ```elixir
 defp deps do
   [
-    {:attesto_mcp_server, "~> 3.21"},
+    {:attesto_mcp_server, "~> 3.22"},
     {:bandit, ">= 1.16.0 and < 2.0.0"}
   ]
 end
@@ -629,7 +629,7 @@ request exactly the hint receive only the method's minimum. On a server that
 filters listings by scope, they cannot see hidden tools and receive no
 `403 insufficient_scope` for them to trigger step-up authorization.
 
-The package requires `attesto_mcp >= 2.17.0 and < 3.0.0` and calls the public
+The package requires `attesto_mcp >= 2.17.1 and < 3.0.0` and calls the public
 `ProtectResource.prepare/1`, `authenticate/2`, and `authorize/3` contract
 directly. It shares the Origin check with
 `AttestoMCP.Plug.Authenticate.origin_allowed?/2`.
@@ -1613,6 +1613,12 @@ at startup rather than during a request. These options are intended for hosts
 whose tools produce progress or server notifications. Subscriptions and calls
 with a caller progress token remain streaming regardless of this selection.
 
+On `2026-07-28` such a response opens at its first message or keepalive
+(`stream_keepalive_ms`). An error the handler returns before either, such as a
+missing client capability (`-32021`), is sent as JSON with the HTTP status it
+has without streaming, as that revision requires. `2025-11-25` and
+`2025-06-18` responses open before the handler runs.
+
 ### Modern HTTP mirror headers
 
 The session-free `2026-07-28` transport mirrors routing fields into bounded
@@ -2562,7 +2568,7 @@ implement the `AttestoMCP.Server.EventSubscriptionStore` behaviour.
 **Authorization.** A webhook outlives the access token that created it, so you
 have to say whether the principal may still receive events. `:authorize` gets a
 map with `:id`, `:name`, `:arguments`, `:principal`, `:tenant`, `:issuer`,
-`:subject`, `:client_id` and `:scopes`, and returns:
+`:subject`, `:client_id`, `:scopes`, `:jti` and `:grant_id`, and returns:
 
 | Result | Effect |
 | --- | --- |
@@ -2577,6 +2583,18 @@ and `:authorize`, and the handler's own check, apply on each handler run as for
 the other modes. Check the current state of the user and the grant in this
 callback. A callback that always returns `true` keeps delivering to a disabled
 user until the subscription expires.
+
+`:jti` is the `jti` of the access token that created the subscription or last
+refreshed it, so you can ask your revocation store about it. With
+attesto_phoenix 6.2 or later that is `code_store.access_token_revoked?(jti)`,
+which also answers for tokens whose authorization code or refresh family was
+revoked.
+`:grant_id` is the value of the access-token claim that `grant_id_claim` names,
+for a host that revokes by grant: set it to the same claim as attesto_phoenix's
+`:authorization_grant_id_claim`. Both are `nil` when the token has no such
+claim, and for subscriptions that an earlier release stored, until the client
+refreshes them. A refresh replaces both, and the server asks `:authorize` again
+at once.
 
 `events/subscribe` and `events/unsubscribe` need an authenticated principal, so
 stdio callers are refused.
@@ -2625,6 +2643,7 @@ for `secret_grace_ms`.
 | `allowed_urls`, `verified_urls` | none | URL prefixes, as described above. |
 | `verification_ttl_ms` | one day | How long a verified endpoint is remembered. |
 | `authorize_interval_ms` | `60_000` | Time between `:authorize` calls. |
+| `grant_id_claim` | none | The access-token claim whose value `:authorize` gets as `:grant_id`. |
 | `retry_delays_ms` | `[5_000, 30_000, 120_000, 480_000]` | One to four delays, 750 seconds in total. Up to 20% is added at random. |
 | `delivery_timeout_ms` | `10_000` | Limit for one attempt. |
 | `secret_grace_ms` | `900_000` | How long an old secret also signs. |

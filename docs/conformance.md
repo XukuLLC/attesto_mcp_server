@@ -9,10 +9,11 @@ See the root [`CONFORMANCE.md`](../CONFORMANCE.md) for the exact runner version,
 commit, archive digest, commands, observed scored and not-scored results,
 expected-failure status, client versions, and non-certification statement.
 
-The root record covers the current 3.7.0 official runner verification (`2026-07-28`:
-37/37 scored, 4 passed / 9 Tasks-extension failed unscored, 162/30 raw assertions;
-`2025-11-25`: 30/30 scored, 3 passed / 0 failed unscored, 80/0 raw assertions)
-alongside the frozen release-snapshot fingerprint identified there.
+The root record covers the official runner v0.2.0 verification of 2026-12-28
+(`2026-07-28`: 37/37 scored, 4 passed / 9 Tasks-extension failed unscored,
+162/30 raw assertions; `2025-11-25`: 30/30 scored, 3 passed / 0 failed unscored,
+80/0 raw assertions), the earlier alpha.12 runs, and the frozen release-snapshot
+fingerprint identified there.
 
 MCP Events, including webhook delivery, is covered by this repository's tests and
 not by the official runner. The root record lists where webhook delivery differs

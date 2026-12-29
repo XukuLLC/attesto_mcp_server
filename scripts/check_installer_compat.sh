@@ -597,6 +597,13 @@ mix phx.new "$generated_host_dir" \
     exit 1
   fi
 
+  # This SQLite host never creates the attesto_phoenix tables (see
+  # installed_http_smoke). The store sweeper refuses to start without them,
+  # so dev and test boot with in-memory code and refresh stores and no sweeper.
+  for env_config in config/dev.exs config/test.exs; do
+    printf '\nconfig :installer_host, AttestoPhoenix.Config,\n  code_store: nil,\n  refresh_store: nil,\n  sweep_interval_ms: nil\n' >> "$env_config"
+  done
+
   first_digest=$(digest_tree)
 
   mix format --check-formatted

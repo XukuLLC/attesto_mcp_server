@@ -136,6 +136,21 @@ defmodule AttestoMCP.Server.ScopePolicyAcceptanceTest do
     assert %{"result" => %{"tools" => _}} = Jason.decode!(broader.resp_body)
   end
 
+  test "a hierarchy keyed by a wildcard grant form is refused when the plug initializes", %{
+    server: server,
+    config: config
+  } do
+    for key <- ["documents.*", "*"] do
+      assert_raise ArgumentError, ~r/keys must be concrete scopes/, fn ->
+        Server.Plug.init(
+          server: server,
+          auth: [config: config, resource: @resource, scope_hierarchy: %{key => [@documents]}],
+          scope_map: %{"tools/list" => [@documents]}
+        )
+      end
+    end
+  end
+
   test "a mount hierarchy grants definition visibility and selected tool calls", %{
     server: server,
     config: config

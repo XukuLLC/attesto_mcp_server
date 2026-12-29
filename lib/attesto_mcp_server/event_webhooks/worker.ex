@@ -101,6 +101,7 @@ defmodule AttestoMCP.Server.EventWebhooks.Worker do
 
   def handle_info({ref, outcome}, %{run: %{ref: ref} = run} = state) do
     finish_task(run)
+    outcome = if run.identity == state.subscription.identity, do: outcome, else: :stale
     state |> Map.put(:run, nil) |> ran(outcome) |> step()
   end
 
@@ -284,7 +285,7 @@ defmodule AttestoMCP.Server.EventWebhooks.Worker do
         end
       end)
 
-    %{state | run: task, woken: false}
+    %{state | run: Map.put(task, :identity, subscription.identity), woken: false}
   end
 
   defp run_limit_ms(state), do: state.webhooks.request_timeout_ms + 15_000
@@ -329,6 +330,11 @@ defmodule AttestoMCP.Server.EventWebhooks.Worker do
       params: params
     }
   end
+
+  # A refresh replaced the identity while the run was asking about the old one
+  # or reading with it: the token, the grant or the scopes can differ. Neither
+  # the host's answer nor the batch counts, and the host is asked again now.
+  defp ran(state, :stale), do: %{state | authorize_at: min(state.authorize_at, now())}
 
   defp ran(state, {:forbidden, nil}), do: finish(state, Error.access_revoked())
 

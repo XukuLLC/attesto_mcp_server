@@ -1,5 +1,23 @@
 # Migration runbook
 
+## 3.22 dependency floors and scope hierarchy keys
+
+Version 3.22 requires `attesto >= 2.44.0 and < 3.0.0` and
+`attesto_mcp >= 2.17.1 and < 3.0.0`. The installer's attesto_phoenix range is
+unchanged.
+
+Since attesto 2.43.0, a `:scope_hierarchy` key in a wildcard grant form
+(`*` or `<resource>.*`) is refused. 3.22 raises `ArgumentError` for such a key
+when `AttestoMCP.Server.Plug` initializes; replace the key with the concrete
+scope that grants the implied scopes. Earlier versions accepted the key, and on
+attesto 2.43 every scope check that used the hierarchy then refused the request.
+
+The webhook `:authorize` callback gets two new context fields, `:jti` and
+`:grant_id`; set the `:event_webhooks` option `grant_id_claim` to the claim your
+authorization server uses for the grant ID. Subscriptions stored by 3.21 keep
+delivering with both fields `nil` until the client refreshes them. No migration
+is needed.
+
 ## 3.21 dependency floors and webhook delivery for MCP Events
 
 Version 3.21 requires `attesto >= 2.41.0 and < 3.0.0` and
