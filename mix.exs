@@ -152,14 +152,40 @@ defmodule AttestoMCP.Server.MixProject do
         "README.md",
         "docs/setup.md",
         "examples/attesto_mcp_server.livemd",
+        "docs/phoenix.md",
+        "docs/http.md",
+        "docs/registration.md",
+        "docs/authorization.md",
+        "docs/testing.md",
+        "docs/interactive.md",
+        "docs/extensions.md",
+        "docs/events.md",
+        "docs/presentation.md",
+        "docs/operations.md",
+        "docs/protocol.md",
+        "docs/migration.md",
         "CHANGELOG.md",
-        "CONTRIBUTING.md",
         "SECURITY.md",
         "CONFORMANCE.md",
         "docs/conformance.md",
-        "docs/migration.md",
-        "docs/usage.md",
-        "docs/sbom.md"
+        "docs/sbom.md",
+        "CONTRIBUTING.md"
+      ],
+      groups_for_extras: [
+        "Getting started": ["README.md", "docs/setup.md", "examples/attesto_mcp_server.livemd"],
+        Transports: ["docs/phoenix.md", "docs/http.md", "docs/protocol.md"],
+        "Building a server": [
+          "docs/registration.md",
+          "docs/authorization.md",
+          "docs/testing.md",
+          "docs/interactive.md",
+          "docs/extensions.md",
+          "docs/events.md",
+          "docs/presentation.md"
+        ],
+        Operations: ["docs/operations.md", "SECURITY.md", "docs/sbom.md"],
+        Upgrading: ["docs/migration.md", "CHANGELOG.md"],
+        Reference: ["CONFORMANCE.md", "docs/conformance.md", "CONTRIBUTING.md"]
       ]
     ]
   end

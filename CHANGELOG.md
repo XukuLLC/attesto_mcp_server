@@ -12,7 +12,7 @@
   kept delivering until the subscription expired. Subscriptions that 3.21.x
   stored have neither field and still deliver; `:authorize` gets `nil` for both
   until the client refreshes them. See
-  [Webhook delivery](docs/usage.md#webhook-delivery).
+  [Webhook delivery](docs/events.md#webhook-delivery).
 - A delivery worker discards a handler run that started before a refresh
   replaced the subscription's identity, and asks `:authorize` again at once.
   Before, an answer about the previous identity (token, grant or scopes) held
@@ -84,7 +84,7 @@
   are signed as described by Standard Webhooks, endpoints are verified before
   the first delivery, and callback URLs may only reach public addresses. It
   requires the optional `mint` dependency. See
-  [Webhook delivery](docs/usage.md#webhook-delivery).
+  [Webhook delivery](docs/events.md#webhook-delivery).
 - `AttestoMCP.Server.EventSubscriptionStore`, a behaviour with a PostgreSQL store
   that encrypts signing secrets and an in-memory store for one node.
 - `mix attesto_mcp_server.gen.migration --event-subscriptions` generates the
@@ -117,7 +117,7 @@
 - The Events guide suggested an increasing table key as a cursor. With
   concurrent writers that loses events: a row can commit after one with a higher
   key that a reader has already passed. If you followed it, see
-  [cursors from a database table](docs/usage.md#cursors-from-a-database-table)
+  [cursors from a database table](docs/events.md#cursors-from-a-database-table)
   for two safe patterns.
 - `register_event/3` states the 256-byte limit on `:event_id`.
 - How a handler answers a cursor it cannot use and returns an error the client

@@ -45,7 +45,7 @@ event types work as before. To turn it on:
 
 To turn it off, remove `:webhook` from the event types and restart. Remaining
 subscriptions are not delivered; drop the table when no node uses it. See
-[webhook delivery](usage.md#webhook-delivery).
+[webhook delivery](events.md#webhook-delivery).
 
 ## 3.20 Plug 1.21 and opt-in extensions
 
@@ -113,7 +113,7 @@ placeholder HTML and replaced the resource handler to read a compiled asset,
 pass `html: fn -> File.read(path) end` directly to the registration helper
 and remove the handler replacement. The server validates each document and
 keeps the configured UI metadata. An unavailable file fails that read, and
-the next read tries again. See the [MCP App examples](usage.md#serving-an-mcp-app).
+the next read tries again. See the [MCP App examples](extensions.md#mcp-apps).
 
 ## Rolling deploy from 3.15.1 (struct-free session bindings)
 
@@ -245,7 +245,7 @@ unchanged. No storage migration is needed.
   required, tool definitions and histories are validated, and a request with
   `tools` or `toolChoice` goes only to a client that declared
   `sampling.tools`. Check handlers that return `sampling/createMessage`
-  requests against the [usage guide](usage.md).
+  requests against the [sampling guide](interactive.md#sampling-and-tool-use).
 - Upgrade every node that can receive a retry before a host starts a
   tool-enabled sampling flow: 3.10 rejects `tool_use` results.
 
@@ -260,7 +260,7 @@ installer, then run `mix deps.get`.
 These releases preserve transient principal and verifier outages as 503
 `temporarily_unavailable`. No migration is needed. Update telemetry consumers
 for the principal-unavailable event, exception field, and authentication outcome
-as described in the [usage guide](usage.md). Deploy the required Attesto and
+as described in [HTTP transport and authentication](http.md). Deploy the required Attesto and
 AttestoMCP releases before this server; older nodes continue to deny access
 with 401 during a rolling upgrade.
 
@@ -326,7 +326,7 @@ older Phoenix hosts to that range before running the installer, then run
 Registration now checks all catalog display text and server identity text.
 Descriptions may be absent, nil, or empty across primitive types; nil descriptions
 are stored as empty strings. Titles may be absent, nil, or empty (nil titles are
-omitted on the wire). See [text and catalog bounds](usage.md#text-and-catalog-bounds)
+omitted on the wire). See [text and catalog bounds](registration.md#text-and-catalog-bounds)
 for the field limits. Invalid UTF-8 and excessive static text fail at registration
 or startup instead of at the first response. `max_definition_bytes` and
 `max_catalog_bytes` bound retained data independently from `max_json_bytes`.
@@ -377,8 +377,42 @@ The separate per-publication authorizer still permits event-only suppression.
 
 This guide maps an existing MCP catalog and deployment onto
 `AttestoMCP.Server`. It focuses on choices that affect compatibility,
-authorization, and rollout safety. The [usage guide](usage.md) contains the
+authorization, and rollout safety. The guides listed in the [README](../README.md#documentation) contain the
 complete option reference.
+
+## 3.0 host callback argument order
+
+3.0 changes the argument order of `{module, function, extra_args}` host
+callbacks: the per-call arguments come first and `extra_args` last, as in
+every other Attesto package. Before 3.0, `extra_args` came first. The arity
+does not change, so a callback left in the old order would still start and
+then receive its arguments swapped; one with a catch-all clause would quietly
+stop doing its job.
+
+1. Find every three-tuple with a non-empty `extra_args` list among the plug's
+   `:client_ip`, `:principal_binding`, `:authorize`, and `:context_builder`; a
+   tool's `authorize`; the server's `:instructions_provider`,
+   `:tool_presentation`, `:handler_task_init`, and `:exception_reporter`; the
+   `:cache_policy` `resolver`; and the `AttestoMCP.Server.Phoenix`
+   `:principal` builder. Functions, `{module, function}` pairs, and
+   `{module, function, []}` are unaffected.
+2. Move the extra parameters of each such function to the end:
+   `client_ip: {MyApp.Net, :client_ip, [:trusted]}` calls
+   `MyApp.Net.client_ip(conn, :trusted)`, not
+   `MyApp.Net.client_ip(:trusted, conn)`.
+3. Confirm the new order in `config/config.exs`. From 3.1, a three-tuple with
+   extra arguments is refused at startup (and a tool registration returns
+   `{:error, {:callback_order_unconfirmed, :authorize}}`) until this is set:
+
+   ```elixir
+   config :attesto_mcp_server, host_callback_order: :call_args_first
+   ```
+
+4. Add a test for each such callback that asserts on its output (the client
+   IP it extracts, the context it builds, the decision it returns), not only
+   that the server starts.
+
+The [CHANGELOG](../CHANGELOG.md) has the full 3.0 entry.
 
 ## 2.4 request metadata, presentation, and cache hints
 
