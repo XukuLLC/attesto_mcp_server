@@ -367,7 +367,7 @@ defmodule AttestoMCP.Server.API do
 
   `:delivery` is `[:poll, :push]` by default and may name any of `:poll`,
   `:push` and `:webhook`. `:webhook` requires the `:event_webhooks` server
-  option; see [Webhook delivery](usage.md#webhook-delivery).
+  option; see [Webhook delivery](events.md#webhook-delivery).
 
   The handler receives the request and the handler context. The request has
   `:arguments`, `:cursor`, `:max_age_ms`, `:max_events`, `:mode` (`:poll`,
@@ -387,7 +387,7 @@ defmodule AttestoMCP.Server.API do
   One invalid event refuses the whole batch. The cursor does not move, so the
   subscription stays at that event until the handler returns something valid. The
   `[:attesto_mcp_server, :event, :invalid_result]` telemetry event names the event
-  and the reason; see [Serving MCP Events](usage.md#serving-mcp-events).
+  and the reason; see [MCP Events](events.md#invalid-results).
 
   A `nil` request cursor means "start from now": return the current cursor and
   no events. For a cursor you cannot use, return the current cursor, no events

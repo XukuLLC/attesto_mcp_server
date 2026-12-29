@@ -40,3 +40,19 @@ The frozen runner has no scored `2025-06-18` requirement set. Compatibility
 for that revision is therefore covered by package-owned HTTP, stdio, lifecycle,
 revision-filtering, and configuration regressions rather than being presented
 as an official conformance result.
+
+## Running the fixture preflight
+
+`test/conformance_fixture_test.exs` registers representative tools, resources,
+a URI template, prompts, and completion, then exercises real TCP HTTP tool
+listing, tool calling, and prompt retrieval with an Attesto test token. Run it
+independently for each frozen requirements set:
+
+```sh
+MCP_REQUIREMENTS=2026-07-28 MIX_ENV=test mix test test/conformance_fixture_test.exs --seed 0
+MCP_REQUIREMENTS=2025-11-25 MIX_ENV=test mix test test/conformance_fixture_test.exs --seed 0
+```
+
+These are authenticated fixture preflights, not a substitute for the pinned
+official conformance runner. They do not count disabled Tasks scenarios and do
+not claim full conformance.

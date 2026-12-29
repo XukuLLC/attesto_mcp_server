@@ -437,7 +437,7 @@ The same test-helper family includes resource reads, prompt retrieval,
 completion, and catalog pagination. Interactive retries must echo the returned
 `requestState` and answer keys, preserving operation parameters and application
 metadata. Only tracing, progress, and client display metadata may change. See
-the [usage guide](https://hexdocs.pm/attesto_mcp_server/usage.html) for those
+the [testing guide](https://hexdocs.pm/attesto_mcp_server/testing.html) for those
 contracts and the remaining optional features.
 
 ## Clean up and move to an application
@@ -460,6 +460,6 @@ For a supervised application and real OAuth clients, continue with
 using `attesto_phoenix >= 5.6.1 and < 7.0.0` can reuse its validated authorization configuration with
 `mix igniter.install attesto_mcp_server --base-url https://mcp.example.com`.
 Review the generated notices, storage migrations, granted scopes, and starter
-test. The [usage guide](https://hexdocs.pm/attesto_mcp_server/usage.html) covers
+test. The [guides](https://hexdocs.pm/attesto_mcp_server/readme.html#documentation) cover
 resources, prompts, business policy, DPoP and mTLS integration, sessions,
 subscriptions, and deployment limits.
