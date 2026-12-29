@@ -8,8 +8,8 @@ resolved for your build.
 
 | Component | Declared range | License policy | Production path |
 |---|---:|---|---|
-| attesto | `>= 2.41.0 and < 3.0.0` | MIT | direct; attesto_mcp |
-| attesto_mcp | `>= 2.17.0 and < 3.0.0` | MIT | direct |
+| attesto | `>= 2.44.0 and < 3.0.0` | MIT | direct; attesto_mcp |
+| attesto_mcp | `>= 2.17.1 and < 3.0.0` | MIT | direct |
 | jose | `>= 1.11.13 and < 2.0.0` | MIT | direct |
 | plug | `>= 1.21.0 and < 2.0.0` | Apache-2.0 | direct |
 | jason | `>= 1.4.1 and < 2.0.0` | Apache-2.0 | direct |

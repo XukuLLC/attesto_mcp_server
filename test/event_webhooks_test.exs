@@ -5,6 +5,7 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
   import Plug.Conn
   import Plug.Test
 
+  alias Attesto.Token
   alias AttestoMCP.Server
   alias AttestoMCP.Server.{API, WebhookReceiver}
   alias AttestoMCP.Server.EventSubscriptionStore.ETS, as: Store
@@ -67,6 +68,15 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
   # -- Setup ------------------------------------------------------------------
 
   defp secret, do: "whsec_" <> Base.encode64(:crypto.strong_rand_bytes(32))
+
+  defp recording_authorize do
+    test = self()
+
+    fn subscription ->
+      send(test, {:authorize, subscription})
+      true
+    end
+  end
 
   defp receiver(respond \\ WebhookReceiver.verifying(), opts \\ []),
     do: WebhookReceiver.start(respond, opts)
@@ -257,6 +267,8 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
             [authorize: nil],
             [unknown: 1],
             [webhook_id: :other],
+            [grant_id_claim: ""],
+            [grant_id_claim: :grant],
             [allowed_urls: []],
             [allowed_urls: ["http://a.example/"]],
             [verified_urls: ["https://a.example/a/../b"]],
@@ -424,6 +436,93 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
       assert_received {:authorize, asked}
       assert %{id: "sub_" <> _, name: @event, principal: "user", scopes: [@scope]} = asked
       refute Enum.any?(Map.values(asked), &(is_binary(&1) and &1 =~ "whsec_"))
+    end
+
+    test "`:authorize` gets the token's jti and the grant claim named by grant_id_claim",
+         context do
+      receiver = receiver()
+      authorize = recording_authorize()
+
+      server =
+        server(context, receiver,
+          authorize: authorize,
+          grant_id_claim: "grant",
+          authorize_interval_ms: 60_000
+        )
+
+      caller = fn jti ->
+        %{
+          principal: "a",
+          attesto_mcp_claims: %{"sub" => "a", "jti" => jti, "grant" => "family-1"}
+        }
+      end
+
+      subscribe!(server, receiver, secret(), %{}, caller.("token-1"))
+      assert_receive {:authorize, %{jti: "token-1", grant_id: "family-1"}}
+      eventually(fn -> match?({%{identity: %{"jti" => "token-1"}}, _}, stored()) end)
+
+      # A refresh with a new token replaces both, and the worker asks the host
+      # again at once instead of at the next interval.
+      flush()
+      subscribe!(server, receiver, secret(), %{}, caller.("token-2"))
+      assert_receive {:authorize, %{jti: "token-2", grant_id: "family-1"}}
+      assert_receive {:authorize, %{jti: "token-2"}}, 2_000
+      assert {%{identity: %{"jti" => "token-2", "grant_id" => "family-1"}}, _} = stored()
+
+      append(context.log, ["a"])
+      assert %{"eventId" => "evt_a"} = delivery().json
+      assert_receive {:handler, %{mode: :webhook}, %{jti: "token-2", grant_id: "family-1"}}
+    end
+
+    test "without grant_id_claim, or without claims, the grant id comes from the context",
+         context do
+      receiver = receiver()
+      authorize = recording_authorize()
+      server = server(context, receiver, authorize: authorize)
+
+      subscribe!(server, receiver, secret(), %{}, %{
+        principal: "a",
+        attesto_mcp_claims: %{"sub" => "a", "jti" => "token-1", "grant" => "family-1"}
+      })
+
+      assert_receive {:authorize, %{jti: "token-1", grant_id: nil}}
+
+      subscribe!(server, receiver, secret(), %{}, %{principal: "b", jti: "j", grant_id: "g"})
+      assert_receive {:authorize, %{principal: "b", jti: "j", grant_id: "g"}}
+
+      subscribe!(server, receiver, secret(), %{}, %{
+        principal: "c",
+        attesto_mcp_claims: %{"sub" => "c", "jti" => 7}
+      })
+
+      assert_receive {:authorize, %{principal: "c", jti: nil, grant_id: nil}}
+    end
+
+    test "a subscription stored without jti and grant id still delivers", context do
+      receiver = receiver()
+      one = server(context, receiver)
+
+      subscribe!(one, receiver, secret(), %{}, %{
+        principal: "a",
+        attesto_mcp_claims: %{"sub" => "a", "jti" => "token-1"}
+      })
+
+      GenServer.stop(one)
+      eventually(fn -> match?({_, nil}, stored()) end)
+
+      # The identity a 3.21 node wrote.
+      :sys.replace_state(__MODULE__.Store, fn state ->
+        Map.new(state, fn {key, {subscription, lease}} ->
+          identity = Map.drop(subscription.identity, ["jti", "grant_id"])
+          {key, {%{subscription | identity: identity}, lease}}
+        end)
+      end)
+
+      authorize = recording_authorize()
+      _two = server(context, receiver, authorize: authorize, grant_id_claim: "grant")
+      append(context.log, ["a"])
+      assert %{"eventId" => "evt_a"} = delivery().json
+      assert_received {:authorize, %{principal: "a", jti: nil, grant_id: nil}}
     end
 
     test "the granted lifetime is bounded and never null", context do
@@ -1234,14 +1333,7 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
       receiver = receiver()
       server = server(context, receiver)
       config = AttestoMCP.Test.Factory.config()
-
-      plug =
-        AttestoMCP.Server.Plug.init(
-          server: server,
-          path: "/mcp",
-          auth: [config: config, resource: "https://mcp.example.com/mcp"]
-        )
-
+      plug = plug(server, config)
       token = AttestoMCP.Test.Factory.access_token(config, scopes: [@read, @scope])
       %{receiver: receiver, server: server, plug: plug, config: config, token: token}
     end
@@ -1277,6 +1369,21 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
       assert @scope in scopes
     end
 
+    test "`:authorize` gets the jti of the access token", context do
+      authorize = recording_authorize()
+      server = server(context, context.receiver, authorize: authorize)
+
+      plug = plug(server, context.config)
+      {:ok, claims} = Token.peek_signed_claims(context.config, context.token)
+      params = params(context.receiver, secret())
+
+      assert {200, _} =
+               post(%{context | plug: plug}, "events/subscribe", params, [{"mcp-name", @event}])
+
+      assert_received {:authorize, %{jti: jti, grant_id: nil}}
+      assert is_binary(jti) and jti == claims["jti"]
+    end
+
     test "a token without the scope is refused", context do
       token = AttestoMCP.Test.Factory.access_token(context.config, scopes: [@scope])
       params = params(context.receiver, secret())
@@ -1284,6 +1391,14 @@ defmodule AttestoMCP.Server.EventWebhooksTest do
       assert {403, _} =
                post(%{context | token: token}, "events/subscribe", params, [{"mcp-name", @event}])
     end
+  end
+
+  defp plug(server, config) do
+    AttestoMCP.Server.Plug.init(
+      server: server,
+      path: "/mcp",
+      auth: [config: config, resource: "https://mcp.example.com/mcp"]
+    )
   end
 
   defp post(context, method, params, headers) do

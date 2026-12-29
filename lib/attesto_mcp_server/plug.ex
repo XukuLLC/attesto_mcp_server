@@ -543,6 +543,7 @@ defmodule AttestoMCP.Server.Plug do
     validate_auth_assign_keys!(auth_opts)
     validate_scope_list_option!(auth_opts, :scopes_supported, allow_empty: false)
     validate_challenge_scopes!(auth_opts)
+    validate_scope_hierarchy!(auth_opts)
     validate_resource_configuration!(auth_opts)
     validate_allowed_hosts!(auth_opts)
 
@@ -558,6 +559,21 @@ defmodule AttestoMCP.Server.Plug do
     end
 
     :ok
+  end
+
+  # Scope checks build an `Attesto.Scope` catalog from this hierarchy and
+  # treat a refused one as not granted, so a hierarchy core refuses, such as
+  # one keyed by a wildcard grant form, would refuse every scoped request.
+  # Building it here raises core's `ArgumentError` when the plug initializes.
+  defp validate_scope_hierarchy!(auth_opts) do
+    case Keyword.fetch(auth_opts, :scope_hierarchy) do
+      :error ->
+        :ok
+
+      {:ok, hierarchy} ->
+        _catalog = Attesto.Scope.new_catalog([], hierarchy: hierarchy)
+        :ok
+    end
   end
 
   defp validate_challenge_scopes!(auth_opts) do
@@ -1913,39 +1929,24 @@ defmodule AttestoMCP.Server.Plug do
     owner = request_owner(era, session_id)
 
     if stream? do
-      conn =
-        conn
-        |> put_resp_content_type("text/event-stream")
-        |> put_resp_header("cache-control", "no-cache")
-        |> put_resp_header("vary", "authorization")
-        |> put_resp_header("x-accel-buffering", "no")
-        |> send_chunked(200)
-
       if request.method == "subscriptions/listen" and era == @modern do
+        conn = open_event_stream(conn)
         dispatch_subscription_stream(conn, state, request, context, era, session_id)
       else
-        Process.put(:attesto_mcp_http_stream_conn, conn)
+        # 2026-07-28 gives some errors an HTTP status, such as 400 for a
+        # client capability the request needs and did not declare (basic,
+        # "Per-request protocol fields"), and a handler can raise that one
+        # after it has started. A modern stream therefore opens at its first
+        # message or keepalive, and an error that comes before either is
+        # answered as JSON with the status it has without streaming.
+        Process.put(
+          :attesto_mcp_http_stream_conn,
+          if(era == @modern, do: {:pending, conn}, else: open_event_stream(conn))
+        )
 
         on_event = fn
-          :keepalive ->
-            case chunk(Process.get(:attesto_mcp_http_stream_conn, conn), ": keepalive\n\n") do
-              {:ok, updated} ->
-                Process.put(:attesto_mcp_http_stream_conn, updated)
-                :ok
-
-              {:error, reason} ->
-                {:error, reason}
-            end
-
-          event ->
-            case chunk(Process.get(:attesto_mcp_http_stream_conn, conn), sse_event(event)) do
-              {:ok, updated} ->
-                Process.put(:attesto_mcp_http_stream_conn, updated)
-                :ok
-
-              {:error, reason} ->
-                {:error, reason}
-            end
+          :keepalive -> stream_chunk(": keepalive\n\n")
+          event -> stream_chunk(sse_event(event))
         end
 
         case AttestoMCP.Server.dispatch(state.server, request, context,
@@ -1957,24 +1958,13 @@ defmodule AttestoMCP.Server.Plug do
                definition_authorizer: definition_authorizer
              ) do
           {_id, response} ->
-            conn = Process.get(:attesto_mcp_http_stream_conn, conn)
-
-            case chunk(conn, sse_event(response)) do
-              {:error, _reason} ->
-                Telemetry.execute([:stream, :exception], %{count: 1}, %{
-                  transport: :http,
-                  outcome: :delivery_failed
-                })
-
-              {:ok, _conn} ->
-                :ok
-            end
-
+            conn = stream_response(response, era)
             maybe_touch(state.server, session_id)
             Process.delete(:attesto_mcp_http_stream_conn)
             conn
 
           _ ->
+            conn = opened_stream()
             Process.delete(:attesto_mcp_http_stream_conn)
             conn
         end
@@ -4395,6 +4385,63 @@ defmodule AttestoMCP.Server.Plug do
       {:more, _body, _conn} -> {:error, Error.parse(%{"reason" => "body_too_large"})}
       {:error, _reason} -> {:error, Error.parse(%{"reason" => "body_read_failed"})}
     end
+  end
+
+  defp open_event_stream(conn) do
+    conn
+    |> put_resp_content_type("text/event-stream")
+    |> put_resp_header("cache-control", "no-cache")
+    |> put_resp_header("vary", "authorization")
+    |> put_resp_header("x-accel-buffering", "no")
+    |> send_chunked(200)
+  end
+
+  # Writes to the request's event stream, which opens first if it is pending.
+  # A client that has gone away fails the write, which cancels the request.
+  defp stream_chunk(data) do
+    case chunk(opened_stream(), data) do
+      {:ok, updated} ->
+        Process.put(:attesto_mcp_http_stream_conn, updated)
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp opened_stream do
+    case Process.get(:attesto_mcp_http_stream_conn) do
+      {:pending, conn} ->
+        conn = open_event_stream(conn)
+        Process.put(:attesto_mcp_http_stream_conn, conn)
+        conn
+
+      conn ->
+        conn
+    end
+  end
+
+  # The last message: JSON with its own status when it is an error that came
+  # before the stream opened, and otherwise the stream's last event.
+  defp stream_response(response, era) do
+    with {:pending, conn} <- Process.get(:attesto_mcp_http_stream_conn),
+         true <- is_map_key(response, "error"),
+         status when status != 200 <- error_status(response, era) do
+      send_json(conn, status, response)
+    else
+      _open_or_not_an_http_error -> finish_stream(response)
+    end
+  end
+
+  defp finish_stream(response) do
+    with {:error, _reason} <- stream_chunk(sse_event(response)) do
+      Telemetry.execute([:stream, :exception], %{count: 1}, %{
+        transport: :http,
+        outcome: :delivery_failed
+      })
+    end
+
+    Process.get(:attesto_mcp_http_stream_conn)
   end
 
   defp send_json(conn, status, data),

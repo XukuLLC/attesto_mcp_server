@@ -25,6 +25,7 @@ defmodule AttestoMCP.Server.EventWebhooks.Config do
   @keys [
           :store,
           :authorize,
+          :grant_id_claim,
           :webhook_id,
           :ttl_ms,
           :max_ttl_ms,
@@ -63,6 +64,7 @@ defmodule AttestoMCP.Server.EventWebhooks.Config do
       |> Map.merge(%{
         store: store,
         authorize: opts[:authorize],
+        grant_id_claim: grant_id_claim!(opts[:grant_id_claim]),
         webhook_id: webhook_id!(Keyword.get(opts, :webhook_id, :event_id)),
         allowed_urls: allowed_urls!(opts[:allowed_urls]),
         verified_urls: prefixes!(:verified_urls, Keyword.get(opts, :verified_urls, [])),
@@ -106,6 +108,10 @@ defmodule AttestoMCP.Server.EventWebhooks.Config do
   end
 
   defp store!(_store), do: invalid!(":store must be a {module, store} adapter tuple")
+
+  defp grant_id_claim!(nil), do: nil
+  defp grant_id_claim!(claim) when is_binary(claim) and claim != "", do: claim
+  defp grant_id_claim!(_claim), do: invalid!(":grant_id_claim must be nil or a non-empty string")
 
   defp webhook_id!(value) when value in [:event_id, :random], do: value
   defp webhook_id!(_value), do: invalid!(":webhook_id must be :event_id or :random")

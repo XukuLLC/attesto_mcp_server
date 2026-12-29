@@ -4,6 +4,34 @@ This is reproducible test evidence for `attesto_mcp_server` 3.7.0 (anchored to
 the verified 3.1.1 release-snapshot commit below). It does not establish
 certification, endorsement, or support for every optional MCP extension.
 
+## Official runner v0.2.0 (2026-12-28, after 3.21.1)
+
+`scripts/run_conformance_fixture.sh` against the released
+`@modelcontextprotocol/conformance` v0.2.0 source
+(`42652fa94e5797dab97380c765564ecb2d4ccbbe`, archive SHA-256
+`ceb814d0036b64852a69c78591482268b65bcd698613c7f37f6dfcd7c3b3690d`), run on
+the 3.21.1 tree with the changes listed under Unreleased in the changelog,
+Elixir 1.20.5, OTP 29.2 and Node 24:
+
+| Requirements | Selected | Scored | Not scored | Raw assertions | Result |
+| --- | ---: | --- | --- | --- | --- |
+| `2026-07-28` | 50 | 37/37 passed | 4 passed, 9 failed | 162 passed, 30 failed | exit 0 |
+| `2025-11-25` | 33 | 30/30 passed | 3 passed, 0 failed | 80 passed, 0 failed | exit 0 |
+
+The requirement sets are frozen at each revision's release, so v0.2.0 selects
+the same scenarios as the alpha.12 source below and the counts match. The nine
+unscored failures are the Tasks-extension scenarios; Tasks are disabled and not
+advertised. No expected-failure file was used.
+
+v0.2.0 has 65 server scenarios in all. The other 15 belong to earlier
+revisions only, or to extensions: the three `sep-2640-skills-*` scenarios ran
+and skipped their checks, because the fixture does not declare the skills
+extension.
+
+CI's `official-interop` job runs this source. The authorization-server DPoP
+scenario below stays on the alpha.12 source with PR #396; v0.2.0 lists it under
+`draft`.
+
 ## Official runner re-verification (2026-11-14, 3.7.0)
 
 Re-running `scripts/run_conformance_fixture.sh` against the pinned

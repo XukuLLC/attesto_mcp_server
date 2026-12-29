@@ -36,6 +36,8 @@ defmodule AttestoMCP.Server.EventWebhooks do
     with {:ok, identity} <- identity(context),
          {:ok, url, secret} <- delivery(params["delivery"], webhooks),
          {:ok, ttl_ms} <- ttl(params, webhooks) do
+      identity = Map.merge(identity, grant(context, webhooks))
+
       subscription = %EventSubscription{
         namespace: webhooks.namespace,
         id: subscription_id(webhooks.namespace, identity, url, params["name"], request.arguments),
@@ -202,6 +204,25 @@ defmodule AttestoMCP.Server.EventWebhooks do
       _ -> {:error, Error.forbidden()}
     end
   end
+
+  # What the host needs to ask whether the grant behind a subscription still
+  # stands: the `jti` of the access token that made or last refreshed it, and
+  # the value of the claim `:grant_id_claim` names. They are not part of the
+  # subscription id, so a refresh with a new token addresses the same
+  # subscription and replaces them. Subscriptions that an earlier release
+  # stored have neither, and `:authorize` gets `nil` for both.
+  defp grant(context, webhooks) do
+    case field(context, :attesto_mcp_claims) do
+      claims when is_map(claims) ->
+        claim = webhooks.grant_id_claim
+        %{"jti" => text(claims["jti"]), "grant_id" => text(claim && claims[claim])}
+
+      _none ->
+        %{"jti" => text(field(context, :jti)), "grant_id" => text(field(context, :grant_id))}
+    end
+  end
+
+  defp field(context, key), do: Map.get(context, key, Map.get(context, Atom.to_string(key)))
 
   defp present?(context),
     do:
@@ -442,7 +463,9 @@ defmodule AttestoMCP.Server.EventWebhooks do
         subject: identity["subject"],
         client_id: identity["client_id"],
         scopes: identity["scopes"],
-        scope_hierarchy: identity["scope_hierarchy"]
+        scope_hierarchy: identity["scope_hierarchy"],
+        jti: identity["jti"],
+        grant_id: identity["grant_id"]
       }
 
       request =

@@ -1,5 +1,55 @@
 # Changelog
 
+## [3.22.0] - 2026-12-28
+
+### Security
+
+- The webhook `:authorize` callback gets `:jti`, the `jti` of the access token
+  that created or last refreshed the subscription, and `:grant_id`, the value
+  of the access-token claim named by the new `:event_webhooks` option
+  `grant_id_claim`. Before, it got no token or grant identifier, so a host could
+  not tell that the token or grant behind a subscription had been revoked and
+  kept delivering until the subscription expired. Subscriptions that 3.21.x
+  stored have neither field and still deliver; `:authorize` gets `nil` for both
+  until the client refreshes them. See
+  [Webhook delivery](docs/usage.md#webhook-delivery).
+- A delivery worker discards a handler run that started before a refresh
+  replaced the subscription's identity, and asks `:authorize` again at once.
+  Before, an answer about the previous identity (token, grant or scopes) held
+  until the next `authorize_interval_ms`, and a refusal of it ended a
+  subscription the client had just refreshed.
+
+### Behavior change
+
+- On 2026-07-28 HTTP requests that stream their response (a `progressToken`,
+  `stream_tools` or `stream_all_tools`), an error that comes before the first
+  progress message or keepalive gets the HTTP status it has without streaming.
+  MCP 2026-07-28 requires `400 Bad Request` for a client capability that the
+  request needs and did not declare (`-32021`, basic "Per-request protocol
+  fields"), and a tool can raise that after it starts.
+  - Before: the stream opened with `200` before the handler ran, so such an
+    error arrived as an SSE message in a `200` response.
+  - After: the response headers wait for the first message or keepalive
+    (`stream_keepalive_ms`, 15 seconds by default). An error before either is
+    a JSON response with the status a non-streamed request gets, for example
+    `400` for `-32021` and `500` for `-32603`. A successful result, and
+    anything after the first message, is unchanged.
+    2025 revisions keep opening the stream at once.
+- A `:scope_hierarchy` key in a wildcard grant form (`*` or `<resource>.*`)
+  raises `ArgumentError` when `AttestoMCP.Server.Plug` initializes, or when an
+  auth resolver returns it. Attesto 2.43.0 and later refuse such a key.
+  - Before: the plug accepted it. On attesto 2.43 every scope check that used
+    the hierarchy refused the request, with no error at startup; on earlier
+    attesto releases the key granted its implied scopes in some checks and
+    not in others.
+  - After: the plug refuses the configuration. Replace the key with the
+    concrete scope that grants the implied scopes.
+
+### Changed
+
+- Requires attesto `>= 2.44.0` (was `>= 2.41.0`) and attesto_mcp `>= 2.17.1`
+  (was `>= 2.17.0`). See the [migration runbook](docs/migration.md).
+
 ## [3.21.1] - 2026-12-28
 
 ### Security
